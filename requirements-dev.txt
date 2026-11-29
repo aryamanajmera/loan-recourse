@@ -1,0 +1,4 @@
+# Extras for the analysis notebook. Not needed by the deployed app.
+-r requirements.txt
+jupyter
+seaborn

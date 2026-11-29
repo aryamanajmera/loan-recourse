@@ -1,0 +1,64 @@
+{
+  "features": [
+    "revolving_utilization",
+    "monthly_income",
+    "monthly_debt",
+    "open_credit_lines",
+    "real_estate_loans",
+    "age",
+    "dependents",
+    "late_30_59",
+    "late_60_89",
+    "late_90"
+  ],
+  "thresholds": {
+    "logistic_regression": 0.21217546921804137,
+    "gradient_boosting": 0.1917981505393982,
+    "neural_network": 0.2628432255179379
+  },
+  "medians": {
+    "monthly_income": 5400.0,
+    "dependents": 0.0
+  },
+  "mad": {
+    "revolving_utilization": 0.146752055,
+    "monthly_debt": 1098.98466219,
+    "monthly_income": 1674.0
+  },
+  "feature_min": {
+    "revolving_utilization": 0.0,
+    "monthly_income": 0.0,
+    "monthly_debt": 0.0,
+    "open_credit_lines": 0.0,
+    "real_estate_loans": 0.0,
+    "age": 21.0,
+    "dependents": 0.0,
+    "late_30_59": 0.0,
+    "late_60_89": 0.0,
+    "late_90": 0.0
+  },
+  "feature_max": {
+    "revolving_utilization": 2.0,
+    "monthly_income": 3008750.0,
+    "monthly_debt": 478450.55915999995,
+    "open_credit_lines": 56.0,
+    "real_estate_loans": 32.0,
+    "age": 109.0,
+    "dependents": 13.0,
+    "late_30_59": 11.0,
+    "late_60_89": 9.0,
+    "late_90": 17.0
+  },
+  "cleaning": {
+    "rows_raw": 150000,
+    "default_rate_raw": 0.06684,
+    "dropped_age_under_18": 1,
+    "dropped_coded_late_counts": 269,
+    "missing_income": 29610,
+    "missing_income_share_whole_number_debt_ratio": 1.0,
+    "utilization_capped": 371,
+    "missing_dependents": 3893,
+    "rows_clean": 149730,
+    "default_rate_clean": 0.06597876177118814
+  }
+}
