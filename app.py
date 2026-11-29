@@ -120,6 +120,10 @@ else:
             "No realistic change to income, debt payments or card utilization flips this decision. "
             "It is driven by things a suggestion can't touch, such as payment history, which only time changes."
         )
+    elif suggestions["effort"].notna().all() and len(suggestions) > 1:
+        # the closest option is not always the easiest one, so let the reader rank by either
+        ranking = st.radio("Rank options by", ["Distance", "Effort"], horizontal=True)
+        suggestions = suggestions.sort_values(ranking.lower())
     current = applicant.iloc[0]
     for number, (_, option) in enumerate(suggestions.iterrows(), start=1):
         with st.container(border=True):
@@ -145,6 +149,9 @@ with st.expander("How this works"):
   Age, dependents and past late payments are locked.
 - **Distance** adds up how far each changed feature moves, measured in typical spreads (median
   absolute deviations) of that feature. Lower means a smaller change.
+- **Effort** asks how hard the change is for this person. Each change is measured as a share of
+  where they start, then weighted by how hard that kind of change is: card utilization 1, debt
+  payments 2, income 3. Lower means easier. The weights are a judgment call, not fitted to data.
 """
     )
 

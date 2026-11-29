@@ -2,6 +2,9 @@
 data/*.csv
 reports/recourse_suggestions.csv
 
+# Analysis notebook is a work in progress, kept local until it is finished
+notebooks/
+
 .venv/
 __pycache__/
 .ipynb_checkpoints/

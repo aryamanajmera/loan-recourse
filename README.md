@@ -13,7 +13,7 @@ Most credit models stop at a score. This project trains three of them on 150,000
 1. **Cleans the data.** Drops impossible records, fixes a column that silently means two different things and fills gaps using the training split only.
 2. **Trains three models** on the same ten features: logistic regression, gradient boosting (XGBoost) and a small neural network. Each gets its own approval cutoff, chosen on validation data.
 3. **Generates recourse.** For applicants every model rejects, [DiCE](https://github.com/interpretml/DiCE) proposes counterfactuals. A refinement step then makes them sparse, minimal and distinct.
-4. **Scores the suggestions** on validity, sparsity and proximity, and compares the three models on how much recourse they leave people.
+4. **Scores the suggestions** on validity, sparsity, proximity and effort, and compares the three models on how much recourse they leave people.
 5. **Serves it** in a Streamlit app where you can enter an applicant and see the decision and the options.
 
 ## Results
@@ -65,6 +65,25 @@ What stands out:
 - **Refinement matters.** It cut the median distance of a suggestion by 38% to 58% depending on the model and raised the share of applicants with a one feature fix.
 - **No recourse means payment history.** Applicants with no valid suggestion under XGBoost average 1.4 payments that were 90+ days late, against 0.4 for those who get one.
 
+### Effort against distance
+
+Distance says how far a suggestion is. It doesn't say how hard it is. So each suggestion also gets an **effort score**: every change is measured as a share of where the applicant starts, then weighted by how hard that kind of change is to make (card utilization 1, debt payments 2, income 3).
+
+For applicants with more than one option, does the easiest option match the closest one?
+
+| Model | Applicants with 2+ options | Rankings disagree | Share |
+|---|---|---|---|
+| Logistic regression | 3 | 1 | 33.3% |
+| Gradient boosting (XGBoost) | 143 | 100 | 69.9% |
+| Neural network (MLP) | 157 | 91 | 58.0% |
+| All models | 303 | 192 | 63.4% |
+
+**In 63% of the cases where an applicant has more than one option, the closest suggestion is not the easiest one.** Ranking by distance alone would put a harder option first most of the time.
+
+The first example in the app shows it. Distance ranks "cut card utilization from 95% to 58%" last of three options. Effort ranks it first by a wide margin, because the other two also need a 35% raise or halving debt payments. The app lets you switch between the two rankings.
+
+Logistic regression barely appears here because it almost always offers a single option.
+
 ## How the recourse step works
 
 **What a suggestion may change.** Only three things, each in one direction: lower card utilization, lower monthly debt payments or raise income by at most 50%. Age and dependents are locked. So are past late payments, because that history only changes with time. This is set in `src/config.py`.
@@ -94,6 +113,7 @@ pip install -r requirements.txt
 # put cs-training.csv in data/ first (see data/README.md)
 python -m src.train              # trains the models, writes models/ and reports/
 python -m src.recourse --n 500   # generates and scores recourse, about 3 minutes
+python -m src.compare_rankings   # effort ranking against distance ranking
 streamlit run app.py
 ```
 
@@ -108,17 +128,17 @@ src/data.py         loading, cleaning and splitting
 src/features.py     feature engineering used inside the pipelines
 src/train.py        trains and compares the three models
 src/recourse.py     DiCE generation, refinement and scoring
-src/effort.py       effort score (in progress)
+src/effort.py       effort score
+src/compare_rankings.py   effort ranking against distance ranking
 models/             trained pipelines and summary statistics the app needs
 reports/            metrics, tables and figures
-notebooks/          exploration and analysis
 ```
 
 ## Limits
 
 - Suggestions describe what would change **this model's** decision. They are not causal claims about what makes someone less likely to default.
 - Features are treated as independent. In real life paying down a card and lowering debt payments move together.
-- Distance treats a change as equally hard for everyone. The effort score in `src/effort.py` is the next step.
+- The effort weights are my own judgment. They are not fitted to how people actually choose between options. Testing them against real choices is the next step.
 - The cutoff maximizes F1 on validation data. A real lender would set it from the cost of a default against the profit on a good loan.
 
 ## Data
