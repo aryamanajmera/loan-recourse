@@ -139,8 +139,10 @@ else:
 with st.expander("How this works"):
     st.markdown(
         f"""
-- Three models are trained on the public *Give Me Some Credit* dataset to estimate the chance a
+- Four models are trained on the public *Give Me Some Credit* dataset to estimate the chance a
   borrower falls 90+ days behind within two years. You are looking at **{MODEL_NAMES[model_name]}**.
+- The last one is XGBoost with common sense rules built in, such as "more income never raises the
+  risk". It is as accurate as plain XGBoost and leaves more people a way to flip the decision.
 - An applicant is declined when that estimated risk is at or above the model's cutoff.
 - Suggestions come from [DiCE](https://github.com/interpretml/DiCE), which searches for nearby
   applicants the model would approve. Each one is then pulled back to the smallest change that still

@@ -14,7 +14,8 @@
   "thresholds": {
     "logistic_regression": 0.21217546921804137,
     "gradient_boosting": 0.1917981505393982,
-    "neural_network": 0.2628432255179379
+    "neural_network": 0.2628432255179379,
+    "gradient_boosting_monotone": 0.24050992727279663
   },
   "medians": {
     "monthly_income": 5400.0,

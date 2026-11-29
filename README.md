@@ -11,7 +11,7 @@ Most credit models stop at a score. This project trains three of them on 150,000
 ## What it does
 
 1. **Cleans the data.** Drops impossible records, fixes a column that silently means two different things and fills gaps using the training split only.
-2. **Trains three models** on the same ten features: logistic regression, gradient boosting (XGBoost) and a small neural network. Each gets its own approval cutoff, chosen on validation data.
+2. **Trains three models** on the same ten features: logistic regression, gradient boosting (XGBoost) and a small neural network. Each gets its own approval cutoff, chosen on validation data. A fourth, XGBoost with common sense rules built in, is a follow up experiment.
 3. **Generates recourse.** For applicants every model rejects, [DiCE](https://github.com/interpretml/DiCE) proposes counterfactuals. A refinement step then makes them sparse, minimal and distinct.
 4. **Scores the suggestions** on validity, sparsity, proximity and effort, and compares the three models on how much recourse they leave people.
 5. **Serves it** in a Streamlit app where you can enter an applicant and see the decision and the options.
@@ -27,12 +27,13 @@ Trained on 104,811 borrowers and evaluated on a held out test set of 22,460.
 | Logistic regression | 0.853 | 0.373 | 0.212 | 0.379 | 0.469 | 0.419 | 91.8% |
 | Gradient boosting (XGBoost) | 0.862 | 0.385 | 0.192 | 0.374 | 0.514 | 0.433 | 90.9% |
 | Neural network (MLP) | 0.859 | 0.388 | 0.263 | 0.410 | 0.445 | 0.427 | 92.8% |
+| XGBoost with monotonic rules | 0.862 | 0.389 | 0.241 | 0.415 | 0.447 | 0.430 | 92.9% |
 
 ![ROC and precision recall curves](reports/figures/roc_pr_curves.png)
 
 Only about 1 in 15 borrowers defaults, so accuracy is misleading here. ROC AUC and PR AUC measure ranking quality. Precision, recall and approval rate are measured at each model's cutoff.
 
-The three models are close. XGBoost ranks borrowers best, but the gap to logistic regression is under 0.01 AUC.
+The first three models are close. XGBoost ranks borrowers best, but the gap to logistic regression is under 0.01 AUC. The fourth row is a follow up experiment, covered further down.
 
 ### Recourse quality
 
@@ -41,11 +42,11 @@ Measured on 500 applicants sampled from the 1,376 in the test set that all three
 | Model | Stage | Coverage | Validity | Options per applicant | Mean features changed | Median distance | One feature fix |
 |---|---|---|---|---|---|---|---|
 | Logistic regression | dice_raw | 79.2% | 100% | 2.37 | 1.59 | 5.22 | 61.4% |
-| Logistic regression | refined | 79.2% | 100% | 0.80 | 1.01 | 2.62 | 78.6% |
+| Logistic regression | refined | 79.2% | 100% | 0.79 | 1.01 | 2.62 | 78.6% |
 | Gradient boosting (XGBoost) | dice_raw | 53.2% | 100% | 1.53 | 1.78 | 5.76 | 28.4% |
-| Gradient boosting (XGBoost) | refined | 53.2% | 100% | 0.93 | 1.57 | 3.55 | 40.4% |
+| Gradient boosting (XGBoost) | refined | 53.2% | 100% | 0.93 | 1.56 | 3.54 | 40.4% |
 | Neural network (MLP) | dice_raw | 54.2% | 100% | 1.59 | 1.67 | 4.91 | 36.2% |
-| Neural network (MLP) | refined | 54.2% | 100% | 0.98 | 1.35 | 2.06 | 47.6% |
+| Neural network (MLP) | refined | 54.2% | 100% | 0.97 | 1.34 | 2.08 | 47.6% |
 
 | Column | Meaning |
 |---|---|
@@ -61,9 +62,56 @@ Measured on 500 applicants sampled from the 1,376 in the test set that all three
 What stands out:
 
 - **The simplest model leaves the most recourse.** Logistic regression gives 79% of rejected applicants a way to flip the decision. XGBoost and the neural network give it to just over half.
-- **Logistic regression gives one kind of advice.** 97% of its top suggestions are a single change: lower card utilization. The other two models spread their suggestions across utilization, debt payments and income.
-- **Refinement matters.** It cut the median distance of a suggestion by 38% to 58% depending on the model and raised the share of applicants with a one feature fix.
-- **No recourse means payment history.** Applicants with no valid suggestion under XGBoost average 1.4 payments that were 90+ days late, against 0.4 for those who get one.
+- **Logistic regression gives one kind of advice.** 99% of its top suggestions are a single change: lower card utilization. The other two models spread their suggestions across utilization, debt payments and income.
+- **Refinement matters.** It cut the median distance of a suggestion by 39% to 58% depending on the model and raised the share of applicants with a one feature fix.
+- **No recourse means payment history.** Applicants with no valid suggestion under XGBoost average 2.0 payments that were 90+ days late, against 0.4 for those who get one.
+
+### Experiment: building common sense into the model
+
+Plain XGBoost is free to learn any pattern, including ones that make no sense as advice. `src/check_rules.py` takes 300 test applicants, changes one feature at a time while holding the rest fixed and looks for the predicted risk moving the wrong way by at least one percentage point.
+
+| Wrong way move | Model | Applicants affected (of 300) | Largest move |
+|---|---|---|---|
+| Card utilization goes up, risk goes down | Gradient boosting (XGBoost) | 298 | 16.4 points |
+| Card utilization goes up, risk goes down | XGBoost with monotonic rules | 0 | 0.0 points |
+| Debt payments go up, risk goes down | Gradient boosting (XGBoost) | 109 | 11.3 points |
+| Debt payments go up, risk goes down | XGBoost with monotonic rules | 0 | 0.0 points |
+| Income goes up, risk goes up | Gradient boosting (XGBoost) | 162 | 26.8 points |
+| Income goes up, risk goes up | XGBoost with monotonic rules | 0 | 0.0 points |
+
+The fourth model is the same XGBoost with ten rules built in, listed as `MONOTONE_RULES` in `src/config.py`. Risk may never fall as card utilization, debt or late payments rise. Risk may never rise as income rises.
+
+**Accuracy.** On the test set plain XGBoost scores 0.8617 ROC AUC and 0.3851 PR AUC. With the rules it scores 0.8620 and 0.3891.
+
+**Recourse.** Each comparison uses 500 applicants that both versions reject. There are two, because the F1 rule gives the constrained model a more lenient cutoff, and a more lenient model is easier to get approved by no matter how it was built.
+
+*Same approval rate.* The constrained model's cutoff is moved so both approve the same share of applicants.
+
+| Model | Cutoff | Approval rate | Precision | Recall |
+|---|---|---|---|---|
+| Gradient boosting (XGBoost) | 0.192 | 90.9% | 0.374 | 0.514 |
+| XGBoost with monotonic rules | 0.189 | 91.0% | 0.372 | 0.509 |
+
+| Model | Stage | Coverage | Validity | Options per applicant | Mean features changed | Median distance | One feature fix |
+|---|---|---|---|---|---|---|---|
+| Gradient boosting (XGBoost) | dice_raw | 61.8% | 100% | 1.78 | 1.71 | 4.91 | 40.2% |
+| Gradient boosting (XGBoost) | refined | 61.8% | 100% | 1.15 | 1.46 | 2.48 | 51.6% |
+| XGBoost with monotonic rules | dice_raw | 73.0% | 100% | 2.11 | 1.76 | 5.06 | 41.0% |
+| XGBoost with monotonic rules | refined | 73.0% | 100% | 1.42 | 1.51 | 2.71 | 57.6% |
+
+*Each model at its own cutoff.*
+
+| Model | Cutoff | Approval rate | Precision | Recall |
+|---|---|---|---|---|
+| Gradient boosting (XGBoost) | 0.192 | 90.9% | 0.374 | 0.514 |
+| XGBoost with monotonic rules | 0.240 | 92.9% | 0.415 | 0.447 |
+
+| Model | Stage | Coverage | Validity | Options per applicant | Mean features changed | Median distance | One feature fix |
+|---|---|---|---|---|---|---|---|
+| Gradient boosting (XGBoost) | dice_raw | 57.0% | 100% | 1.65 | 1.77 | 5.54 | 33.0% |
+| Gradient boosting (XGBoost) | refined | 57.0% | 100% | 1.01 | 1.57 | 3.46 | 44.8% |
+| XGBoost with monotonic rules | dice_raw | 83.8% | 100% | 2.43 | 1.77 | 5.30 | 48.8% |
+| XGBoost with monotonic rules | refined | 83.8% | 100% | 1.59 | 1.47 | 2.49 | 66.0% |
 
 ### Effort against distance
 
@@ -73,12 +121,12 @@ For applicants with more than one option, does the easiest option match the clos
 
 | Model | Applicants with 2+ options | Rankings disagree | Share |
 |---|---|---|---|
-| Logistic regression | 3 | 1 | 33.3% |
-| Gradient boosting (XGBoost) | 143 | 100 | 69.9% |
-| Neural network (MLP) | 157 | 91 | 58.0% |
-| All models | 303 | 192 | 63.4% |
+| Logistic regression | 1 | 0 | 0.0% |
+| Gradient boosting (XGBoost) | 141 | 100 | 70.9% |
+| Neural network (MLP) | 155 | 91 | 58.7% |
+| All models | 297 | 191 | 64.3% |
 
-**In 63% of the cases where an applicant has more than one option, the closest suggestion is not the easiest one.** Ranking by distance alone would put a harder option first most of the time.
+**In 64% of the cases where an applicant has more than one option, the closest suggestion is not the easiest one.** Ranking by distance alone would put a harder option first most of the time.
 
 The first example in the app shows it. Distance ranks "cut card utilization from 95% to 58%" last of three options. Effort ranks it first by a wide margin, because the other two also need a 35% raise or halving debt payments. The app lets you switch between the two rankings.
 
@@ -114,6 +162,12 @@ pip install -r requirements.txt
 python -m src.train              # trains the models, writes models/ and reports/
 python -m src.recourse --n 500   # generates and scores recourse, about 3 minutes
 python -m src.compare_rankings   # effort ranking against distance ranking
+python -m src.check_rules        # which models break the common sense rules
+
+# the monotonic rules experiment: plain XGBoost against XGBoost with rules
+python -m src.recourse --models gradient_boosting gradient_boosting_monotone --tag monotone
+python -m src.recourse --models gradient_boosting gradient_boosting_monotone --tag monotone_matched --same-approval-rate
+
 streamlit run app.py
 ```
 
@@ -130,6 +184,7 @@ src/train.py        trains and compares the three models
 src/recourse.py     DiCE generation, refinement and scoring
 src/effort.py       effort score
 src/compare_rankings.py   effort ranking against distance ranking
+src/check_rules.py  checks each model against the common sense rules
 models/             trained pipelines and summary statistics the app needs
 reports/            metrics, tables and figures
 ```

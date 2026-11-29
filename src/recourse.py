@@ -24,7 +24,7 @@ import pandas as pd
 from raiutils.exceptions import UserConfigValidationException
 
 from .config import (
-    ACTIONABLE, FEATURES, INTEGER_FEATURES, MAX_INCREASE, MIN_SAVING, MODEL_NAMES,
+    ACTIONABLE, BASE_MODELS, FEATURES, INTEGER_FEATURES, MAX_INCREASE, MIN_SAVING, MODEL_NAMES,
     MODELS_DIR, REPORTS_DIR, ROUND_TO, SAFETY_MARGIN, SEED, TARGET,
 )
 from .effort import effort_score
@@ -162,9 +162,12 @@ def refine(model, threshold: float, meta: dict, applicant: pd.DataFrame, candida
     if valid.empty:
         return score(model, threshold, meta, x, valid)
     sparse = sparsify(model, goal, meta, x, valid)
-    # Shrunk and rounded versions first. The untouched candidates stay in the pool as a
-    # fallback, since rounding can push a point back over the line on a non monotonic model.
-    pool = pd.concat([round_outward(x, shrink(model, goal, x, sparse)), round_outward(x, sparse), valid])
+    shrunk = round_outward(x, shrink(model, goal, x, sparse))
+    rounded = round_outward(x, sparse)
+    # Unrounded candidates are a last resort, kept only where rounding broke the flip.
+    # That happens on models where risk can tick the wrong way over a small step.
+    rounding_broke_it = p_default(model, rounded) >= goal
+    pool = pd.concat([shrunk, rounded, sparse[rounding_broke_it]])
     scored = score(model, threshold, meta, x, pool.reset_index(drop=True))
     scored = scored[(scored["p_default"] < goal) & (scored["features_changed"] > 0)]
     scored = scored.sort_values("distance").reset_index(drop=True)
@@ -207,26 +210,51 @@ def summarise(suggestions: pd.DataFrame, n_applicants: int) -> pd.DataFrame:
 
 def main():
     from .data import prepare
+    from .train import evaluate
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--n", type=int, default=500, help="rejected applicants to sample")
     parser.add_argument("--k", type=int, default=3, help="suggestions per applicant")
+    parser.add_argument("--models", nargs="+", default=BASE_MODELS, choices=list(MODEL_NAMES),
+                        help="models to compare. Default is the three in the main comparison")
+    parser.add_argument("--tag", default="", help="added to the output file names, so a side experiment "
+                                                  "doesn't overwrite the main results")
+    parser.add_argument("--same-approval-rate", action="store_true",
+                        help="give every model the cutoff that approves the same share of applicants as the "
+                             "first model listed, so no model looks better on recourse just by being more lenient")
     args = parser.parse_args()
+    suffix = f"_{args.tag}" if args.tag else ""
 
-    _, _, test, _, _ = prepare()
+    _, val, test, _, _ = prepare()
     meta = load_meta()
-    models = {name: load_model(name) for name in MODEL_NAMES}
+    models = {name: load_model(name) for name in args.models}
     X = test[FEATURES]
 
-    # Use the same people for every model: applicants all three models reject
-    rejected_by_all = np.all([p_default(m, X) >= meta["thresholds"][name] for name, m in models.items()], axis=0)
+    thresholds = {name: meta["thresholds"][name] for name in models}
+    if args.same_approval_rate:
+        reference = args.models[0]
+        approval_rate = (p_default(models[reference], val) < thresholds[reference]).mean()
+        for name in args.models[1:]:
+            thresholds[name] = float(np.quantile(p_default(models[name], val), approval_rate))
+
+    # How strict each model is at the cutoff used in this run, measured on the test set
+    cutoffs = pd.DataFrame([
+        {"model": MODEL_NAMES[name], **{key: value for key, value in
+                                        evaluate(test[TARGET].to_numpy(), p_default(model, X), thresholds[name]).items()
+                                        if key in ("threshold", "approval_rate", "precision", "recall")}}
+        for name, model in models.items()
+    ]).rename(columns={"threshold": "cutoff"})
+    print(cutoffs.round(4).to_string(index=False) + "\n")
+
+    # Use the same people for every model: applicants that all of the compared models reject
+    rejected_by_all = np.all([p_default(m, X) >= thresholds[name] for name, m in models.items()], axis=0)
     sample = X[rejected_by_all]
     sample = sample.sample(min(args.n, len(sample)), random_state=SEED)
-    print(f"{rejected_by_all.sum():,} test applicants rejected by all three models, using {len(sample):,}")
+    print(f"{rejected_by_all.sum():,} test applicants rejected by all {len(models)} models, using {len(sample):,}")
 
     parts = []
     for name, model in models.items():
-        threshold, explainer = meta["thresholds"][name], make_explainer(model, meta)
+        threshold, explainer = thresholds[name], make_explainer(model, meta)
         for i, index in enumerate(sample.index):
             applicant = sample.loc[[index]]
             x = applicant.iloc[0]
@@ -244,8 +272,9 @@ def main():
     summary = summarise(suggestions, len(sample))
 
     REPORTS_DIR.mkdir(exist_ok=True)
-    suggestions.to_csv(REPORTS_DIR / "recourse_suggestions.csv", index=False)
-    (REPORTS_DIR / "recourse_summary.md").write_text(summary.round(3).to_markdown(index=False) + "\n")
+    suggestions.to_csv(REPORTS_DIR / f"recourse_suggestions{suffix}.csv", index=False)
+    (REPORTS_DIR / f"recourse_summary{suffix}.md").write_text(summary.round(3).to_markdown(index=False) + "\n")
+    (REPORTS_DIR / f"recourse_cutoffs{suffix}.md").write_text(cutoffs.round(4).to_markdown(index=False) + "\n")
     print("\n" + summary.round(3).to_string(index=False))
 
 

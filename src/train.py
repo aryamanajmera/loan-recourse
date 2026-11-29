@@ -24,9 +24,15 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import FunctionTransformer, StandardScaler
 from xgboost import XGBClassifier
 
-from .config import ACTIONABLE, FEATURES, MODEL_NAMES, MODELS_DIR, REPORTS_DIR, SEED, TARGET
+from .config import ACTIONABLE, FEATURES, MODEL_NAMES, MODELS_DIR, MONOTONE_RULES, REPORTS_DIR, SEED, TARGET
 from .data import prepare
 from .features import add_features
+
+
+XGBOOST_SETTINGS = dict(
+    n_estimators=300, learning_rate=0.05, max_depth=4,
+    subsample=0.8, colsample_bytree=0.8, random_state=SEED, n_jobs=4,
+)
 
 
 def build_models() -> dict:
@@ -42,10 +48,7 @@ def build_models() -> dict:
         ]),
         "gradient_boosting": Pipeline([
             features(),
-            ("model", XGBClassifier(
-                n_estimators=300, learning_rate=0.05, max_depth=4,
-                subsample=0.8, colsample_bytree=0.8, random_state=SEED, n_jobs=4,
-            )),
+            ("model", XGBClassifier(**XGBOOST_SETTINGS)),
         ]),
         "neural_network": Pipeline([
             features(),
@@ -53,6 +56,11 @@ def build_models() -> dict:
             ("model", MLPClassifier(
                 hidden_layer_sizes=(32, 16), early_stopping=True, max_iter=200, random_state=SEED,
             )),
+        ]),
+        # Same XGBoost settings, plus the rules in config.MONOTONE_RULES
+        "gradient_boosting_monotone": Pipeline([
+            features(),
+            ("model", XGBClassifier(**XGBOOST_SETTINGS, monotone_constraints=MONOTONE_RULES)),
         ]),
     }
 

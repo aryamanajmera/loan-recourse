@@ -70,4 +70,23 @@ MODEL_NAMES = {
     "logistic_regression": "Logistic regression",
     "gradient_boosting": "Gradient boosting (XGBoost)",
     "neural_network": "Neural network (MLP)",
+    "gradient_boosting_monotone": "XGBoost with monotonic rules",
+}
+# The three models in the main comparison. The monotonic one is a follow up experiment.
+BASE_MODELS = ["logistic_regression", "gradient_boosting", "neural_network"]
+
+# Rules the monotonic model has to obey, written against the features the model
+# sees after src/features.py.  +1 = risk may only rise as this feature rises,
+# -1 = risk may only fall. Features not listed are left free.
+MONOTONE_RULES = {
+    "revolving_utilization": 1,   # more of the credit limit used never looks safer
+    "monthly_debt": 1,            # more debt to service never looks safer
+    "debt_to_income": 1,
+    "late_30_59": 1,              # more late payments never look safer
+    "late_60_89": 1,
+    "late_90": 1,
+    "total_late": 1,
+    "ever_late": 1,
+    "monthly_income": -1,         # more income never looks riskier
+    "income_per_person": -1,
 }
