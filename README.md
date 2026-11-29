@@ -4,7 +4,7 @@ A model that approves or declines loan applicants, plus an answer to the questio
 
 Most credit models stop at a score. This project trains three of them on 150,000 real borrower records, then generates the smallest realistic changes that would flip each rejection and measures how good those suggestions are.
 
-**Live app:** _link goes here after deploying_
+**Live app:** https://loan-recourse.streamlit.app
 
 ![The app showing three options for a declined applicant](reports/figures/app.png)
 
