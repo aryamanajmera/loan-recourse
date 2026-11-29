@@ -23,10 +23,21 @@ your research supervisor before anything from the lab's method goes in.
 import pandas as pd
 
 
-def effort_score(original: pd.Series, suggestion: pd.Series, meta: dict) -> float:
-    """Return the effort of moving from `original` to `suggestion`. Lower = easier.
+# How hard is each feature to change for a real person? Bigger = harder.
+WEIGHTS = {
+    "revolving_utilization": 1,
+    "monthly_debt": 2,
+    "monthly_income": 3,
+}
 
-    original, suggestion: one applicant's feature values before and after.
-    meta: contents of models/meta.json (medians, MADs, feature ranges).
-    """
-    raise NotImplementedError
+
+def effort_score(original: pd.Series, suggestion: pd.Series, meta: dict) -> float:
+    total = 0.0
+    for feature, weight in WEIGHTS.items():
+        before, after = float(original[feature]), float(suggestion[feature])
+        if before == after:
+            continue
+        # change as a share of where this person started
+        change = abs(after - before) / max(before, 1e-9)
+        total += weight * change
+    return total
