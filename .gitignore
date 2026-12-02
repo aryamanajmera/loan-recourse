@@ -2,6 +2,7 @@
 data/*.csv
 reports/recourse_suggestions*.csv
 reports/recourse_sample*.csv
+reports/search_audit*.csv
 
 # Analysis notebook is a work in progress, kept local until it is finished
 notebooks/
