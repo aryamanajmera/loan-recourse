@@ -5,7 +5,8 @@ Run from the project root:  streamlit run app.py
 import pandas as pd
 import streamlit as st
 
-from src.config import ACTIONABLE, FEATURES, INTEGER_FEATURES, MODEL_NAMES
+from src.config import ACTIONABLE, FEATURES, MODEL_NAMES
+from src.examples import EXAMPLES as PRESETS, to_frame
 from src.recourse import load_meta, load_model, make_explainer, p_default, suggest
 
 st.set_page_config(page_title="Loan decisions with recourse", page_icon="🧭", layout="centered")
@@ -22,19 +23,6 @@ LABELS = {
     "late_60_89": "Times 60 to 89 days late",
     "late_90": "Times 90+ days late",
 }
-
-# Made up applicants for the demo. None of these are rows from the dataset.
-PRESETS = {
-    "Maxed out cards": dict(revolving_utilization=95, monthly_income=4200, monthly_debt=1900, open_credit_lines=4,
-                            real_estate_loans=0, age=33, dependents=1, late_30_59=2, late_60_89=0, late_90=0),
-    "Solid record": dict(revolving_utilization=8, monthly_income=9500, monthly_debt=1800, open_credit_lines=9,
-                         real_estate_loans=1, age=48, dependents=1, late_30_59=0, late_60_89=0, late_90=0),
-    "History of late payments": dict(revolving_utilization=60, monthly_income=5200, monthly_debt=1500, open_credit_lines=7,
-                                     real_estate_loans=1, age=41, dependents=2, late_30_59=3, late_60_89=1, late_90=2),
-    "Borderline (the models disagree)": dict(revolving_utilization=95, monthly_income=4200, monthly_debt=1900, open_credit_lines=6,
-                                             real_estate_loans=0, age=29, dependents=0, late_30_59=1, late_60_89=0, late_90=0),
-}
-
 
 @st.cache_resource
 def load_everything():
@@ -84,11 +72,7 @@ with st.sidebar:
     st.number_input(LABELS["age"], 18, 100, key="age")
     st.number_input(LABELS["dependents"], 0, 20, key="dependents")
 
-values = {feature: st.session_state[feature] for feature in FEATURES}
-values["revolving_utilization"] /= 100
-applicant = pd.DataFrame([values])[FEATURES].astype(
-    {f: "int64" if f in INTEGER_FEATURES else "float64" for f in FEATURES}
-)
+applicant = to_frame({feature: st.session_state[feature] for feature in FEATURES})
 
 # ----------------------------------------------------------------------------
 # Main: decision and recourse

@@ -1,5 +1,7 @@
 # Loan decisions with recourse
 
+[![tests](https://github.com/aryamanajmera/loan-recourse/actions/workflows/tests.yml/badge.svg)](https://github.com/aryamanajmera/loan-recourse/actions/workflows/tests.yml)
+
 A model that approves or declines loan applicants, plus an answer to the question a declined applicant actually has: **what would I need to change?**
 
 Most credit models stop at a score. This project trains three of them on 150,000 real borrower records, then generates the smallest realistic changes that would flip each rejection and measures how good those suggestions are.
@@ -211,6 +213,17 @@ streamlit run app.py
 
 If `import xgboost` fails on a Mac with a `libomp` error, run `brew install libomp`.
 
+## Tests
+
+42 automated checks run on every push through GitHub Actions. They need no Kaggle data, only the trained models in this repo and a few made up applicants.
+
+They confirm that every suggestion really flips the decision, never touches a locked feature and only moves features the allowed way. They also confirm that the model with monotonic rules never moves risk the wrong way, and that plain XGBoost does, so the check is able to fail.
+
+```bash
+pip install pytest
+pytest
+```
+
 ## Project layout
 
 ```
@@ -221,12 +234,14 @@ src/features.py     feature engineering used inside the pipelines
 src/train.py        trains and compares the three models
 src/recourse.py     DiCE generation, refinement and scoring
 src/effort.py       effort score
+src/examples.py     made up applicants used by the app and the tests
 src/compare_rankings.py   effort ranking against distance ranking
 src/effort_sensitivity.py reruns that comparison across different weights
 src/check_rules.py  checks each model against the common sense rules
 src/rules_analysis.py   a closer look at the rules experiment
 models/             trained pipelines and summary statistics the app needs
 reports/            metrics, tables and figures
+tests/              automated checks
 ```
 
 ## Limits
