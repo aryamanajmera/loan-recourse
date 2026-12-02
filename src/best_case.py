@@ -1,0 +1,42 @@
+"""The best case for an applicant under the recourse rules and whether it clears the bar.
+
+The model with monotonic rules can only lower risk or leave it the same when utilization
+goes down, debt goes down or income goes up. The best case takes all three as far as they
+can go. Every other option is a smaller version of those same moves, so it cannot be safer.
+If the best case still misses the bar, nothing else will clear it.
+
+The other models have no such rules. Plain XGBoost sometimes says risk goes up when
+utilization drops or income rises, so its safest point can sit in the middle of the range
+and not at the best case. A failing best case proves nothing there and every option has to
+be checked.
+"""
+import numpy as np
+import pandas as pd
+
+from .config import ACTIONABLE, FEATURES, MAX_INCREASE, SAFETY_MARGIN
+
+
+def best_case(applicants: pd.DataFrame) -> pd.DataFrame:
+    """Each applicant with every actionable feature moved as far as config allows: "down"
+    features to zero and "up" features raised by MAX_INCREASE.
+
+    Returns a new frame with the same columns, types and index. Locked features are untouched.
+    """
+    best = applicants.copy()
+    for feature, direction in ACTIONABLE.items():
+        if direction == "down":
+            best[feature] = 0.0
+        else:
+            best[feature] = applicants[feature] * (1 + MAX_INCREASE)
+    return best
+
+
+def best_case_fails(model, threshold: float, applicants: pd.DataFrame) -> np.ndarray:
+    """One True or False per applicant. True means the best case still misses the bar a
+    suggestion has to clear, which is risk below threshold minus SAFETY_MARGIN.
+
+    For a model that obeys MONOTONE_RULES, True means no suggestion exists for that
+    applicant. For any other model it proves nothing.
+    """
+    risk = model.predict_proba(best_case(applicants)[FEATURES])[:, 1]
+    return risk >= threshold - SAFETY_MARGIN
