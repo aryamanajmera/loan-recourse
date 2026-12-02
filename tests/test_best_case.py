@@ -13,23 +13,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from helpers import (
+    CHANGEABLE, LOCKED, NO_WAY_OUT, NOTHING_TO_CHANGE, RAISE_HURTS, RULES_MODEL, ApprovesOnly, FixedRisk, far_ends,
+)
 from src.best_case import best_case, best_case_fails
-from src.config import ACTIONABLE, BASE_MODELS, FEATURES, INTEGER_FEATURES, SAFETY_MARGIN
+from src.config import BASE_MODELS, SAFETY_MARGIN
 from src.examples import EXAMPLES, to_frame
-from src.recourse import p_default, permitted_range, suggest
-
-CHANGEABLE = list(ACTIONABLE)
-LOCKED = [feature for feature in FEATURES if feature not in ACTIONABLE]
-RULES_MODEL = "gradient_boosting_monotone"
-
-# Made up applicants, written like the ones in src/examples.py (utilization as a percent).
-NO_WAY_OUT = dict(revolving_utilization=85, monthly_income=2500, monthly_debt=900, open_credit_lines=3,
-                  real_estate_loans=0, age=24, dependents=2, late_30_59=3, late_60_89=2, late_90=3)
-NOTHING_TO_CHANGE = dict(revolving_utilization=0, monthly_income=0, monthly_debt=0, open_credit_lines=3,
-                         real_estate_loans=0, age=25, dependents=0, late_30_59=2, late_60_89=1, late_90=1)
-# Plain XGBoost approves this one once cards and debt are paid off, unless income rises as well.
-RAISE_HURTS = dict(revolving_utilization=95, monthly_income=5000, monthly_debt=1500, open_credit_lines=4,
-                   real_estate_loans=0, age=65, dependents=0, late_30_59=1, late_60_89=1, late_90=1)
+from src.recourse import p_default, suggest
 
 # Where to look inside a permitted range. Each row is one point and each number says how far
 # one feature has moved: 0 is where the applicant stands and 1 is the far end. The first
@@ -38,34 +28,6 @@ SHARES = np.vstack([
     list(itertools.product([0.0, 1.0], repeat=len(CHANGEABLE))),
     np.random.default_rng(1).uniform(size=(40, len(CHANGEABLE))),
 ])
-
-
-def made_up_applicants(n: int, seed: int = 0) -> pd.DataFrame:
-    """Random applicants drawn from plain ranges. None of them are rows from the dataset."""
-    rng = np.random.default_rng(seed)
-    frame = pd.DataFrame({
-        "revolving_utilization": rng.uniform(0, 1.2, n).round(2),
-        "monthly_income": rng.choice([0, 1500, 2500, 3500, 4200, 5400, 7000, 9500, 15000], n),
-        "monthly_debt": rng.choice([0, 300, 800, 1500, 1900, 3000, 6000], n),
-        "open_credit_lines": rng.integers(0, 20, n),
-        "real_estate_loans": rng.integers(0, 4, n),
-        "age": rng.integers(21, 80, n),
-        "dependents": rng.integers(0, 5, n),
-        "late_30_59": rng.integers(0, 4, n),
-        "late_60_89": rng.integers(0, 3, n),
-        "late_90": rng.integers(0, 3, n),
-    })
-    return frame[FEATURES].astype({f: "int64" if f in INTEGER_FEATURES else "float64" for f in FEATURES})
-
-
-def far_ends(applicants: pd.DataFrame) -> pd.DataFrame:
-    """The far end of every permitted range, read from recourse.permitted_range. A feature
-    with no room to move stays where it is."""
-    far = applicants[CHANGEABLE].copy()
-    for index, x in applicants.iterrows():
-        for feature, (low, high) in permitted_range(x).items():
-            far.loc[index, feature] = low if ACTIONABLE[feature] == "down" else high
-    return far
 
 
 def points_in_range(applicants: pd.DataFrame) -> pd.DataFrame:
@@ -84,44 +46,6 @@ def undercut(model, applicants: pd.DataFrame) -> np.ndarray:
     inside = p_default(model, points_in_range(applicants)).astype(float).reshape(len(applicants), len(SHARES))
     at_best = p_default(model, best_case(applicants)).astype(float)
     return at_best - inside.min(axis=1)
-
-
-class FixedRisk:
-    """Stands in for a model. It gives everyone the same risk, so a test can put that risk
-    exactly where it wants it."""
-
-    def __init__(self, risk: float):
-        self.risk = risk
-
-    def predict_proba(self, X):
-        risk = np.full(len(X), self.risk)
-        return np.column_stack([1 - risk, risk])
-
-
-class ApprovesOnly:
-    """Stands in for a model. Risk is 0 for rows with exactly these values and 1 for anything else."""
-
-    def __init__(self, **values):
-        self.values = values
-
-    def predict_proba(self, X):
-        match = np.all([np.isclose(X[feature], value) for feature, value in self.values.items()], axis=0)
-        risk = np.where(match, 0.0, 1.0)
-        return np.column_stack([1 - risk, risk])
-
-
-@pytest.fixture
-def several():
-    """Six applicants in one frame, with an index that is deliberately not 0 to 5."""
-    rows = [*EXAMPLES.values(), NO_WAY_OUT, NOTHING_TO_CHANGE]
-    frame = pd.concat([to_frame(values) for values in rows])
-    frame.index = [50, 10, 40, 20, 60, 30]
-    return frame
-
-
-@pytest.fixture
-def crowd():
-    return made_up_applicants(300)
 
 
 # ---------------------------------------------------------------------------

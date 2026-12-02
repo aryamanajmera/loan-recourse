@@ -31,6 +31,15 @@ def best_case(applicants: pd.DataFrame) -> pd.DataFrame:
     return best
 
 
+def clears_bar(risk, threshold: float) -> np.ndarray:
+    """True where a risk clears the bar a suggestion is held to: below threshold minus
+    SAFETY_MARGIN. The best case check and the exhaustive search both ask this one function,
+    so they cannot disagree about a risk that sits right on the bar.
+    """
+    # float() keeps the answer the same whether the cutoff arrives as a Python or a NumPy number
+    return np.asarray(risk) < float(threshold) - SAFETY_MARGIN
+
+
 def best_case_fails(model, threshold: float, applicants: pd.DataFrame) -> np.ndarray:
     """One True or False per applicant. True means the best case still misses the bar a
     suggestion has to clear, which is risk below threshold minus SAFETY_MARGIN.
@@ -39,4 +48,4 @@ def best_case_fails(model, threshold: float, applicants: pd.DataFrame) -> np.nda
     applicant. For any other model it proves nothing.
     """
     risk = model.predict_proba(best_case(applicants)[FEATURES])[:, 1]
-    return risk >= threshold - SAFETY_MARGIN
+    return ~clears_bar(risk, threshold)
