@@ -8,6 +8,8 @@ Most credit models stop at a score. This project trains three of them on 150,000
 
 **Live app:** https://loan-recourse.streamlit.app
 
+*Free hosting puts the app to sleep when nobody has used it for a while. If you see a sleep screen, click the wake button and give it about a minute.*
+
 ![The app showing three options for a declined applicant](reports/figures/app.png)
 
 ## What it does
@@ -139,7 +141,7 @@ The fourth model is the same XGBoost with ten rules built in, listed as `MONOTON
 | Model | Cutoff | Approval rate | Precision | Recall |
 |---|---|---|---|---|
 | Gradient boosting (XGBoost) | 0.192 | 90.9% | 0.374 | 0.514 |
-| XGBoost with monotonic rules | 0.240 | 92.9% | 0.415 | 0.447 |
+| XGBoost with monotonic rules | 0.241 | 92.9% | 0.415 | 0.447 |
 
 | Model | Stage | Coverage | Validity | Options per applicant | Mean features changed | Median distance | One feature fix |
 |---|---|---|---|---|---|---|---|
