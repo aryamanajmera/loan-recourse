@@ -79,11 +79,25 @@ For applicants with more than one option, does the easiest option match the clos
 | Neural network (MLP) | 155 | 91 | 58.7% |
 | All models | 297 | 191 | 64.3% |
 
-**In 64% of the cases where an applicant has more than one option, the closest suggestion is not the easiest one.** Ranking by distance alone would put a harder option first most of the time.
+**With these weights, the closest suggestion is not the easiest one in 64% of the cases where an applicant has more than one option.** Ranking by distance alone would put a harder option first most of the time.
 
 The first example in the app shows it. Distance ranks "cut card utilization from 95% to 58%" last of three options. Effort ranks it first by a wide margin, because the other two also need a 35% raise or halving debt payments. The app lets you switch between the two rankings.
 
 Logistic regression barely appears here because it almost always offers a single option.
+
+**How much does that depend on the weights?** The three weights are a judgment call, so `src/effort_sensitivity.py` reruns the comparison for every combination of 1, 2 and 3.
+
+| | Easiest option is not the closest |
+|---|---|
+| My weights (1, 2, 3) | 64% |
+| Equal weights (1, 1, 1) | 54% |
+| Lowest of 25 weightings | 41% |
+| Median | 54% |
+| Highest | 65% |
+
+![Disagreement between effort and distance for each weighting](reports/figures/effort_sensitivity.png)
+
+The disagreement never goes away. It is at least 41% under every weighting and over half under 19 of 25. But my weights sit near the top of the range, so 64% is the generous end. The safer claim is that the easiest option differs from the closest one in roughly 40% to 65% of cases, and in 54% when all three kinds of change are treated as equally hard.
 
 ### Experiment: building common sense into the model
 
@@ -184,6 +198,7 @@ pip install -r requirements.txt
 python -m src.train              # trains the models, writes models/ and reports/
 python -m src.recourse --n 500   # generates and scores recourse, about 3 minutes
 python -m src.compare_rankings   # effort ranking against distance ranking
+python -m src.effort_sensitivity # the same comparison across 25 different weightings
 python -m src.check_rules        # which models break the common sense rules
 
 # the monotonic rules experiment: plain XGBoost against XGBoost with rules
@@ -207,6 +222,7 @@ src/train.py        trains and compares the three models
 src/recourse.py     DiCE generation, refinement and scoring
 src/effort.py       effort score
 src/compare_rankings.py   effort ranking against distance ranking
+src/effort_sensitivity.py reruns that comparison across different weights
 src/check_rules.py  checks each model against the common sense rules
 src/rules_analysis.py   a closer look at the rules experiment
 models/             trained pipelines and summary statistics the app needs
@@ -217,7 +233,7 @@ reports/            metrics, tables and figures
 
 - Suggestions describe what would change **this model's** decision. They are not causal claims about what makes someone less likely to default.
 - Features are treated as independent. In real life paying down a card and lowering debt payments move together.
-- The effort weights are my own judgment. They are not fitted to how people actually choose between options. Testing them against real choices is the next step.
+- The effort weights are my own judgment. The sensitivity check shows the conclusion survives other weightings, but none of them are fitted to how people actually choose between options. Testing against real choices is the next step.
 - The cutoff maximizes F1 on validation data. A real lender would set it from the cost of a default against the profit on a good loan.
 
 ## Data
