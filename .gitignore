@@ -1,6 +1,7 @@
 # Raw Kaggle data and anything that contains rows of it stay out of the repo
 data/*.csv
 reports/recourse_suggestions*.csv
+reports/recourse_sample*.csv
 
 # Analysis notebook is a work in progress, kept local until it is finished
 notebooks/

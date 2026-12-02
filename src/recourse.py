@@ -273,6 +273,8 @@ def main():
 
     REPORTS_DIR.mkdir(exist_ok=True)
     suggestions.to_csv(REPORTS_DIR / f"recourse_suggestions{suffix}.csv", index=False)
+    # Applicants with no suggestion at all have no row above, so keep the full list of who was sampled
+    pd.Series(sample.index, name="applicant").to_csv(REPORTS_DIR / f"recourse_sample{suffix}.csv", index=False)
     (REPORTS_DIR / f"recourse_summary{suffix}.md").write_text(summary.round(3).to_markdown(index=False) + "\n")
     (REPORTS_DIR / f"recourse_cutoffs{suffix}.md").write_text(cutoffs.round(4).to_markdown(index=False) + "\n")
     print("\n" + summary.round(3).to_string(index=False))

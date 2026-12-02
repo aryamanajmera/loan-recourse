@@ -66,6 +66,25 @@ What stands out:
 - **Refinement matters.** It cut the median distance of a suggestion by 39% to 58% depending on the model and raised the share of applicants with a one feature fix.
 - **No recourse means payment history.** Applicants with no valid suggestion under XGBoost average 2.0 payments that were 90+ days late, against 0.4 for those who get one.
 
+### Effort against distance
+
+Distance says how far a suggestion is. It doesn't say how hard it is. So each suggestion also gets an **effort score**: every change is measured as a share of where the applicant starts, then weighted by how hard that kind of change is to make (card utilization 1, debt payments 2, income 3).
+
+For applicants with more than one option, does the easiest option match the closest one?
+
+| Model | Applicants with 2+ options | Rankings disagree | Share |
+|---|---|---|---|
+| Logistic regression | 1 | 0 | 0.0% |
+| Gradient boosting (XGBoost) | 141 | 100 | 70.9% |
+| Neural network (MLP) | 155 | 91 | 58.7% |
+| All models | 297 | 191 | 64.3% |
+
+**In 64% of the cases where an applicant has more than one option, the closest suggestion is not the easiest one.** Ranking by distance alone would put a harder option first most of the time.
+
+The first example in the app shows it. Distance ranks "cut card utilization from 95% to 58%" last of three options. Effort ranks it first by a wide margin, because the other two also need a 35% raise or halving debt payments. The app lets you switch between the two rankings.
+
+Logistic regression barely appears here because it almost always offers a single option.
+
 ### Experiment: building common sense into the model
 
 Plain XGBoost is free to learn any pattern, including ones that make no sense as advice. `src/check_rules.py` takes 300 test applicants, changes one feature at a time while holding the rest fixed and looks for the predicted risk moving the wrong way by at least one percentage point.
@@ -113,24 +132,27 @@ The fourth model is the same XGBoost with ten rules built in, listed as `MONOTON
 | XGBoost with monotonic rules | dice_raw | 83.8% | 100% | 2.43 | 1.77 | 5.30 | 48.8% |
 | XGBoost with monotonic rules | refined | 83.8% | 100% | 1.59 | 1.47 | 2.49 | 66.0% |
 
-### Effort against distance
+**A closer look.** `src/rules_analysis.py` resamples the data to see which gaps are real, then asks how demanding the suggestions are.
 
-Distance says how far a suggestion is. It doesn't say how hard it is. So each suggestion also gets an **effort score**: every change is measured as a share of where the applicant starts, then weighted by how hard that kind of change is to make (card utilization 1, debt payments 2, income 3).
+| Question | Result |
+|---|---|
+| Accuracy gap in ROC AUC, rules minus plain | 0.0002, 95% interval −0.0018 to 0.0023 |
+| How often rules scores higher when the test set is resampled | 59% of the time. 50% would be a coin flip |
+| Coverage gain at the same approval rate | 11.2 points, 95% interval 8.4 to 14.4 |
+| Applicants covered by both, only with rules, only by plain | 303, 62 and 6 |
+| Median effort of the easiest option, applicants both cover | 0.48 plain, 0.45 with rules |
+| Median effort of the easiest option, applicants only rules covers | 2.03 |
+| Asked to cut debt payments by 90% or more | 5% of those both cover, 56% of the newly covered |
 
-For applicants with more than one option, does the easiest option match the closest one?
+Effort is the score from the section above.
 
-| Model | Applicants with 2+ options | Rankings disagree | Share |
-|---|---|---|---|
-| Logistic regression | 1 | 0 | 0.0% |
-| Gradient boosting (XGBoost) | 141 | 100 | 70.9% |
-| Neural network (MLP) | 155 | 91 | 58.7% |
-| All models | 297 | 191 | 64.3% |
+**What I take from this.** The rules cost nothing in accuracy. The two scores are too close to tell apart: when I resampled the test set, the version with rules came out ahead 59% of the time, barely better than a coin flip. The rules do fix the advice. Plain XGBoost moved risk the wrong way on card utilization for 298 of the 300 applicants I tested. The constrained model never did.
 
-**In 64% of the cases where an applicant has more than one option, the closest suggestion is not the easiest one.** Ranking by distance alone would put a harder option first most of the time.
+On recourse, the fair comparison is the one at the same approval rate, where coverage rises from 62% to 73%. The 84% figure flatters the constrained model because its own cutoff is more lenient.
 
-The first example in the app shows it. Distance ranks "cut card utilization from 95% to 58%" last of three options. Effort ranks it first by a wide margin, because the other two also need a 35% raise or halving debt payments. The app lets you switch between the two rankings.
+The gain comes with a catch. For the 303 applicants both versions cover, the suggestions are about as easy as before. The 62 newly covered applicants get much harder ones: a median effort of 2.0 against 0.45, and over half are asked to cut their debt payments by 90% or more. Coverage alone would have hidden that. The effort score is what shows it.
 
-Logistic regression barely appears here because it almost always offers a single option.
+I would still ship the constrained model, because it is as accurate and its advice never contradicts common sense. I would not claim it gives many more people a realistic way forward. The other caveats are that I chose the ten rules by judgment and tested them on one dataset.
 
 ## How the recourse step works
 
@@ -167,6 +189,7 @@ python -m src.check_rules        # which models break the common sense rules
 # the monotonic rules experiment: plain XGBoost against XGBoost with rules
 python -m src.recourse --models gradient_boosting gradient_boosting_monotone --tag monotone
 python -m src.recourse --models gradient_boosting gradient_boosting_monotone --tag monotone_matched --same-approval-rate
+python -m src.rules_analysis     # are the gaps real, and how demanding are the new suggestions
 
 streamlit run app.py
 ```
@@ -185,6 +208,7 @@ src/recourse.py     DiCE generation, refinement and scoring
 src/effort.py       effort score
 src/compare_rankings.py   effort ranking against distance ranking
 src/check_rules.py  checks each model against the common sense rules
+src/rules_analysis.py   a closer look at the rules experiment
 models/             trained pipelines and summary statistics the app needs
 reports/            metrics, tables and figures
 ```
