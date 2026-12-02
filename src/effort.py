@@ -21,9 +21,10 @@ WEIGHTS = {
 }
 
 
-def effort_score(original: pd.Series, suggestion: pd.Series, meta: dict) -> float:
+def effort_score(original: pd.Series, suggestion: pd.Series, meta: dict, weights: dict = WEIGHTS) -> float:
+    """Pass `weights` to try a different weighting. src/effort_sensitivity.py does this."""
     total = 0.0
-    for feature, weight in WEIGHTS.items():
+    for feature, weight in weights.items():
         before, after = float(original[feature]), float(suggestion[feature])
         if before == after:
             continue
