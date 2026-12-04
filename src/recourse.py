@@ -186,7 +186,8 @@ def refine(model, threshold: float, meta: dict, applicant: pd.DataFrame, candida
 
 
 def suggest(model, threshold: float, meta: dict, explainer, applicant: pd.DataFrame, k: int = 3, seed: int = SEED) -> pd.DataFrame:
-    """Suggestions for one rejected applicant (a one row frame). Used by the app."""
+    """Suggestions for one rejected applicant (a one row frame). The app used this until the
+    grid search in search.py took its place."""
     return refine(model, threshold, meta, applicant, dice_candidates(explainer, applicant, threshold, seed=seed), k)
 
 

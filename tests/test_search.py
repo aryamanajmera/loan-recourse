@@ -3,9 +3,9 @@ suggestion has to keep.
 
 A random search can only report what it happened to find. A grid can say more: at its
 resolution nothing was missed. These tests cover the grid itself, the two steps that thin
-it out and sharpen it, the rule that picks the few options an applicant is shown, the bar
-the search shares with the best case check and the promise that the search and the proof
-never disagree for the model with monotonic rules.
+it out and sharpen it, the rule that picks the few options an applicant is shown and what
+each one is called, the bar the search shares with the best case check and the promise that
+the search and the proof never disagree for the model with monotonic rules.
 """
 import itertools
 
@@ -14,8 +14,8 @@ import pandas as pd
 import pytest
 
 from helpers import (
-    CHANGEABLE, LOCKED, NO_WAY_OUT, NOTHING_TO_CHANGE, ODD_NUMBERS, RAISE_HURTS, RULES_MODEL, ApprovesOnly,
-    ApprovesWhen, CountsRows, FixedRisk, far_ends,
+    ALMOST_UNDER_PLAIN, ALMOST_UNDER_RULES, CHANGEABLE, LOCKED, NO_WAY_OUT, NOTHING_TO_CHANGE, ODD_NUMBERS, RAISE_HURTS,
+    RULES_MODEL, ApprovesOnly, ApprovesWhen, CountsRows, FixedRisk, far_ends,
 )
 from src import recourse
 from src.best_case import best_case, best_case_fails, clears_bar
@@ -23,7 +23,8 @@ from src.config import ACTIONABLE, MAX_INCREASE, MIN_SAVING, MODEL_NAMES, ROUND_
 from src.examples import EXAMPLES, to_frame
 from src.recourse import p_default
 from src.search import (
-    FINE_STEPS, STEPS, extra_steps, grid, ladders, obeys_rules, options, pick_distinct, shortlist, suggest, unbeaten,
+    FINE_STEPS, STEPS, card_names, extra_steps, grid, ladders, lowest_risk, obeys_rules, options, pick_distinct, shortlist,
+    suggest, unbeaten,
 )
 
 ALL_MODELS = pytest.mark.parametrize("name", list(MODEL_NAMES))
@@ -391,6 +392,81 @@ def test_shortlist_matches_the_rule_applied_one_option_at_a_time(k):
 
 
 # ---------------------------------------------------------------------------
+# card_names: what each suggestion shown is called
+# ---------------------------------------------------------------------------
+
+CLOSEST, EASIEST = {"Closest", "Closest and easiest"}, {"Easiest", "Closest and easiest"}
+
+
+def names(cards: list) -> list:
+    """card_names() for suggestions written as (distance, effort)."""
+    table = np.array(cards, dtype=float).reshape(-1, 2)
+    return card_names(table[:, 0], table[:, 1])
+
+
+def test_the_closest_and_the_easiest_are_named_and_the_rest_are_another_way():
+    assert names([(1.73, 2.00), (2.12, 0.89), (2.52, 0.39)]) == ["Closest", "Another way", "Easiest"]
+    assert names([(1.73, 2.00), (2.52, 0.39)]) == ["Closest", "Easiest"]
+    assert names([(1.2, 0.9), (1.5, 0.7), (1.8, 0.2), (2.4, 0.5)]) == ["Closest", "Another way", "Easiest", "Another way"]
+
+
+def test_one_suggestion_can_be_named_both():
+    assert names([(1.0, 0.1), (2.0, 0.5), (3.0, 0.9)]) == ["Closest and easiest", "Another way", "Another way"]
+    assert names([(1.5, 0.23)]) == ["Closest and easiest"]
+    assert names([]) == []
+
+
+def test_the_names_stay_with_the_suggestions_whatever_order_they_are_in():
+    """The app can sort the suggestions by effort. Each one keeps its name."""
+    cards, called = [(1.73, 2.00), (2.12, 0.89), (2.52, 0.39)], ["Closest", "Another way", "Easiest"]
+    for order in itertools.permutations(range(3)):
+        assert names([cards[i] for i in order]) == [called[i] for i in order]
+
+
+def test_names_break_ties_the_way_the_shortlist_does():
+    # equally close: the easier one is the closest. Equally easy: the closer one is the easiest
+    assert names([(1.0, 0.5), (1.0, 0.3), (2.0, 0.1)]) == ["Another way", "Closest", "Easiest"]
+    assert names([(1.0, 0.9), (2.0, 0.2), (3.0, 0.2)]) == ["Closest", "Easiest", "Another way"]
+    assert names([(1.0, 0.9), (3.0, 0.2), (2.0, 0.2)]) == ["Closest", "Another way", "Easiest"]
+
+
+def test_rounding_noise_does_not_split_the_closest_from_the_easiest():
+    assert names([(1.0, 0.3 + 1e-12), (2.0, 0.3)]) == ["Closest and easiest", "Another way"]
+    assert names([(1.0 + 1e-12, 0.3), (1.0, 0.5)]) == ["Closest and easiest", "Another way"]
+    assert names([(1.0, 0.9), (2.0, 0.2 + 1e-12), (3.0, 0.2)]) == ["Closest", "Easiest", "Another way"]
+    assert names([(1.0, 0.3 + 1e-6), (2.0, 0.3)]) == ["Closest", "Easiest"]  # a real difference still counts
+
+
+@pytest.mark.parametrize("k", [2, 3, 5])
+def test_the_names_are_true_of_every_option_the_shortlist_chose_from(k):
+    rng = np.random.default_rng(k)
+    sizes = np.array([0, 0, 1, 2, 4, 5, 8, 10])  # few values, so ties come up often
+    seen = set()
+    for round_number in range(300):
+        change = rng.choice(sizes, size=(rng.integers(1, 40), 3)) * np.array([0.01, 10.0, 10.0])
+        change = change[(change > 0).any(axis=1)]
+        if round_number % 2:
+            distance, effort = change @ np.array([100, 0.1, 0.1]), change @ np.array([100, 0.2, 0.3])
+        else:
+            distance, effort = rng.integers(1, 6, len(change)) / 2, rng.integers(1, 6, len(change)) / 4
+        keep = shortlist(change, distance, effort, k)
+        called = card_names(distance[keep], effort[keep])
+        seen.update(called)
+        assert len(called) == len(keep)
+        if not keep:
+            continue
+        closest = [i for i, name in zip(keep, called) if name in CLOSEST]
+        easiest = [i for i, name in zip(keep, called) if name in EASIEST]
+        assert len(closest) == len(easiest) == 1
+        assert distance[closest[0]] <= distance.min() + 1e-9 and effort[easiest[0]] <= effort.min() + 1e-9
+        # one suggestion is named both exactly when the shortlist's first pick is also the easiest option
+        first_pick = shortlist(change, distance, effort, 1)[0]
+        assert (closest == easiest) == (effort[first_pick] <= effort.min() + 1e-9)
+        assert all(name == "Another way" for i, name in zip(keep, called) if i not in closest + easiest)
+    assert seen == {"Closest", "Easiest", "Closest and easiest", "Another way"}
+
+
+# ---------------------------------------------------------------------------
 # Sharpening, with stand-in models whose edge of approval is known exactly
 # ---------------------------------------------------------------------------
 
@@ -471,6 +547,55 @@ def test_both_searches_and_the_best_case_check_draw_the_line_in_the_same_place(r
     assert len(from_the_grid) == len(from_the_random_search) == int(option_exists)
     if option_exists:
         assert from_the_grid[CHANGEABLE].to_numpy().tolist() == best[CHANGEABLE].to_numpy().tolist()
+
+
+# ---------------------------------------------------------------------------
+# lowest_risk: under the cutoff is not the same as clearing the bar
+# ---------------------------------------------------------------------------
+
+@ALL_MODELS
+def test_lowest_risk_is_the_lowest_of_the_points_the_search_judges(name, models, meta, crowd):
+    """The best case for the model with rules and the whole grid for the others. Whether an
+    option exists is whether that lowest risk clears the bar."""
+    model, cutoff = models[name], meta["thresholds"][name]
+    declined = crowd[p_default(model, crowd) >= cutoff].head(30)
+    has_an_option = set()
+    for applicant in one_by_one(declined):
+        judged = best_case(applicant) if name == RULES_MODEL else grid(applicant, 11)
+        lowest = p_default(model, judged).min()
+        assert lowest_risk(model, applicant, steps=11) == float(lowest)
+        exists = len(options(model, cutoff, meta, applicant, steps=11)) > 0
+        assert bool(clears_bar(lowest, cutoff)) == exists
+        has_an_option.add(exists)
+    assert has_an_option == {True, False}
+
+
+def test_under_the_rules_nothing_on_the_grid_is_lower_than_the_best_case(models, crowd):
+    model = models[RULES_MODEL]
+    for applicant in one_by_one(crowd.head(40)):
+        assert lowest_risk(model, applicant) == float(p_default(model, grid(applicant, 11)).min())
+
+
+def test_without_the_rules_the_lowest_risk_can_sit_short_of_the_best_case(models):
+    """Plain XGBoost scores this applicant lower with cards and debt paid off and no raise."""
+    model, applicant = models["gradient_boosting"], to_frame(RAISE_HURTS)
+    at_best_case = float(p_default(model, best_case(applicant))[0])
+    assert lowest_risk(model, applicant) < at_best_case - 0.05
+    assert lowest_risk(model, applicant, steps=2) == pytest.approx(min(p_default(model, grid(applicant, 2))))
+
+
+@pytest.mark.parametrize("name, almost", [(RULES_MODEL, ALMOST_UNDER_RULES), ("gradient_boosting", ALMOST_UNDER_PLAIN)])
+def test_an_applicant_can_get_under_the_cutoff_and_still_have_no_suggestion(name, almost, models, meta):
+    """The lowest risk in reach is under the cutoff but not by the safety margin."""
+    model, cutoff, applicant = models[name], meta["thresholds"][name], to_frame(almost)
+    assert p_default(model, applicant)[0] >= cutoff
+    assert cutoff - SAFETY_MARGIN <= lowest_risk(model, applicant) < cutoff
+    assert suggest(model, cutoff, meta, None, applicant).empty
+
+
+def test_with_no_way_out_the_lowest_risk_is_still_over_the_cutoff(models, meta):
+    model, cutoff = models[RULES_MODEL], meta["thresholds"][RULES_MODEL]
+    assert lowest_risk(model, to_frame(NO_WAY_OUT)) >= cutoff
 
 
 # ---------------------------------------------------------------------------
@@ -568,6 +693,30 @@ def test_the_app_example_gets_the_closest_the_easiest_and_one_more(models, meta,
     assert np.allclose(plain[CHANGEABLE], [[0.95, 0, 4200], [0.72, 1710, 4830], [0.58, 1900, 4200]])
     assert np.allclose(rules[CHANGEABLE], [[0.91, 1900, 5670], [0.78, 1730, 4200], [0.73, 1900, 4200]])
     assert plain["effort"].idxmin() == rules["effort"].idxmin() == 2  # last by distance, first by effort
+    for shown in (plain, rules):
+        assert card_names(shown["distance"], shown["effort"]) == ["Closest", "Another way", "Easiest"]
+    simple = suggest(models["logistic_regression"], meta["thresholds"]["logistic_regression"], meta, None, declined)
+    assert card_names(simple["distance"], simple["effort"]) == ["Closest and easiest"]
+
+
+@ALL_MODELS
+def test_the_names_are_true_of_everything_the_search_found(name, models, meta, crowd):
+    model, cutoff = models[name], meta["thresholds"][name]
+    declined = crowd[p_default(model, crowd) >= cutoff].head(30)
+    seen = set()
+    for applicant in one_by_one(declined):
+        everything = recourse.score(model, cutoff, meta, applicant.iloc[0], options(model, cutoff, meta, applicant, steps=11))
+        shown = suggest(model, cutoff, meta, None, applicant, steps=11)
+        called = card_names(shown["distance"], shown["effort"])
+        seen.update(called)
+        assert len(called) == len(shown)
+        if shown.empty:
+            continue
+        assert sum(what in CLOSEST for what in called) == sum(what in EASIEST for what in called) == 1
+        for (_, card), what in zip(shown.iterrows(), called):
+            assert what not in CLOSEST or card["distance"] == everything["distance"].min()
+            assert what not in EASIEST or card["effort"] == everything["effort"].min()
+    assert seen >= ({"Closest and easiest"} if name == "logistic_regression" else CLOSEST | EASIEST | {"Another way"})
 
 
 @ALL_MODELS

@@ -1,4 +1,8 @@
-"""Every suggestion the app shows has to keep these promises, for every model."""
+"""Every suggestion the random search returns has to keep these promises, for every model.
+
+The app shows the suggestions of the grid search, which is held to the same promises in
+test_search.py.
+"""
 import pytest
 
 from src.config import ACTIONABLE, FEATURES, MAX_INCREASE, MODEL_NAMES, SAFETY_MARGIN

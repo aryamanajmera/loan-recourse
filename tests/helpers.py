@@ -18,6 +18,13 @@ NOTHING_TO_CHANGE = dict(revolving_utilization=0, monthly_income=0, monthly_debt
 # Plain XGBoost approves this one once cards and debt are paid off, unless income rises as well.
 RAISE_HURTS = dict(revolving_utilization=95, monthly_income=5000, monthly_debt=1500, open_credit_lines=4,
                    real_estate_loans=0, age=65, dependents=0, late_30_59=1, late_60_89=1, late_90=1)
+# Under the model with rules the best case for this one lands under the cutoff but less than
+# the safety margin under it. The applicant could be approved and still gets no suggestion.
+ALMOST_UNDER_RULES = dict(revolving_utilization=110, monthly_income=3500, monthly_debt=1500, open_credit_lines=1,
+                          real_estate_loans=3, age=24, dependents=1, late_30_59=3, late_60_89=0, late_90=1)
+# The same under plain XGBoost: the lowest risk on its grid is under the cutoff and inside the margin.
+ALMOST_UNDER_PLAIN = dict(revolving_utilization=102, monthly_income=9500, monthly_debt=1900, open_credit_lines=3,
+                          real_estate_loans=3, age=64, dependents=2, late_30_59=3, late_60_89=0, late_90=2)
 # None of these three values sits on a rounding step.
 ODD_NUMBERS = dict(revolving_utilization=95.37, monthly_income=4217.3, monthly_debt=1903.37, open_credit_lines=4,
                    real_estate_loans=0, age=33, dependents=1, late_30_59=2, late_60_89=0, late_90=0)

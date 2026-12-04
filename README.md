@@ -4,7 +4,9 @@
 
 A model that approves or declines loan applicants, plus an answer to the question a declined applicant actually has: **what would I need to change?**
 
-Most credit models stop at a score. This project trains three of them on 150,000 real borrower records, then generates the smallest realistic changes that would flip each rejection and measures how good those suggestions are.
+The dataset contains 150,000 borrower records. I trained the models on 104,811 of them, then searched for small, allowed changes that would flip a rejection.
+
+The first version found suggestions with a random search. This version checks every combination on a grid, proves when no suggestion exists for one of the models and audits the first version's published numbers against the new search. [What the audit changed](#checking-the-first-version) is below.
 
 **Live app:** https://loan-recourse.streamlit.app
 
@@ -16,9 +18,10 @@ Most credit models stop at a score. This project trains three of them on 150,000
 
 1. **Cleans the data.** Drops impossible records, fixes a column that silently means two different things and fills gaps using the training split only.
 2. **Trains three models** on the same ten features: logistic regression, gradient boosting (XGBoost) and a small neural network. Each gets its own approval cutoff, chosen on validation data. A fourth, XGBoost with common sense rules built in, is a follow up experiment.
-3. **Generates recourse.** For applicants every model rejects, [DiCE](https://github.com/interpretml/DiCE) proposes counterfactuals. A refinement step then makes them sparse, minimal and distinct.
-4. **Scores the suggestions** on validity, sparsity, proximity and effort, and compares the three models on how much recourse they leave people.
-5. **Serves it** in a Streamlit app where you can enter an applicant and see the decision and the options.
+3. **Searches for recourse.** For applicants every model rejects, an exhaustive search tries every combination of the allowed changes on a grid and keeps the smallest ones that flip the decision. Each applicant is shown up to three: the closest, the easiest and one more.
+4. **Scores the suggestions** on validity, sparsity, proximity and effort, then compares the three models on how much recourse they leave people.
+5. **Checks itself.** The first version used a random search. An audit puts its published numbers next to the exhaustive search and reports what moved.
+6. **Serves it** in a Streamlit app where you can enter an applicant and see the decision and the options.
 
 ## Results
 
@@ -41,55 +44,96 @@ The first three models are close. XGBoost ranks borrowers best, but the gap to l
 
 ### Recourse quality
 
-Measured on 500 applicants sampled from the 1,376 in the test set that all three models reject, so every model is judged on the same people.
+Measured on 500 applicants sampled from the 1,376 in the test set that all three models reject, so every model is judged on the same people. The numbers are from the exhaustive search and `reports/search_summary.md`.
 
-| Model | Stage | Coverage | Validity | Options per applicant | Mean features changed | Median distance | One feature fix |
-|---|---|---|---|---|---|---|---|
-| Logistic regression | dice_raw | 79.2% | 100% | 2.37 | 1.59 | 5.22 | 61.4% |
-| Logistic regression | refined | 79.2% | 100% | 0.79 | 1.01 | 2.62 | 78.6% |
-| Gradient boosting (XGBoost) | dice_raw | 53.2% | 100% | 1.53 | 1.78 | 5.76 | 28.4% |
-| Gradient boosting (XGBoost) | refined | 53.2% | 100% | 0.93 | 1.56 | 3.54 | 40.4% |
-| Neural network (MLP) | dice_raw | 54.2% | 100% | 1.59 | 1.67 | 4.91 | 36.2% |
-| Neural network (MLP) | refined | 54.2% | 100% | 0.97 | 1.34 | 2.08 | 47.6% |
+| Model | Coverage | Validity | Suggestions per applicant | Mean features changed | Median distance | One feature fix |
+|---|---|---|---|---|---|---|
+| Logistic regression | 79.2% | 100% | 0.88 | 1.11 | 2.58 | 78.4% |
+| Gradient boosting (XGBoost) | 63.4% | 100% | 1.48 | 2.03 | 3.24 | 34.4% |
+| Neural network (MLP) | 58.6% | 100% | 1.34 | 1.51 | 1.77 | 48.8% |
 
 | Column | Meaning |
 |---|---|
-| Coverage | Share of rejected applicants who get at least one valid suggestion |
-| Validity | Share of returned suggestions that really flip the decision when checked against the model |
-| Options per applicant | Average number of distinct valid suggestions, out of 3 asked for |
+| Coverage | Share of rejected applicants with at least one suggestion. A suggestion has to clear a bar: risk below the cutoff with half a percentage point to spare |
+| Validity | Share of the suggestions shown that clear that bar when the model scores them again |
+| Suggestions per applicant | Average number of suggestions an applicant is shown, out of at most 3 |
 | Mean features changed | Sparsity: how many features a suggestion changes |
 | Median distance | Proximity: total change in median absolute deviations. Lower is closer |
-| One feature fix | Share of applicants who can flip the decision by changing a single feature |
+| One feature fix | Share of applicants who are shown a suggestion that changes a single feature |
 
-`dice_raw` is what DiCE returns. `refined` is the same candidates after the cleanup described below.
+An applicant is shown up to three suggestions: the closest, the easiest (the one with the lowest effort score) and one more that offers a different trade-off. [How the recourse step works](#how-the-recourse-step-works) explains how they are found and picked.
 
 What stands out:
 
-- **The simplest model leaves the most recourse.** Logistic regression gives 79% of rejected applicants a way to flip the decision. XGBoost and the neural network give it to just over half.
-- **Logistic regression gives one kind of advice.** 99% of its top suggestions are a single change: lower card utilization. The other two models spread their suggestions across utilization, debt payments and income.
-- **Refinement matters.** It cut the median distance of a suggestion by 39% to 58% depending on the model and raised the share of applicants with a one feature fix.
-- **No recourse means payment history.** Applicants with no valid suggestion under XGBoost average 2.0 payments that were 90+ days late, against 0.4 for those who get one.
+- **The simplest model leaves the most recourse.** Logistic regression gives about 8 in 10 rejected applicants a way to get approved (79.2%). XGBoost and the neural network give it to about 6 in 10 (63.4% and 58.6%).
+- **392 of the 396 applicants covered by logistic regression were shown an option that changed just one thing.** Its suggestions change 1.11 features on average, against 2.03 for XGBoost and 1.51 for the neural network.
+- **Applicants without an option had more late payments.** Under XGBoost, applicants the grid found no option for average 2.23 payments that were 90+ days late, against 0.54 for those it found one for.
+
+### Checking the first version
+
+The first version of this project found suggestions with [DiCE](https://github.com/interpretml/DiCE)'s random search. A random search can only report what it happened to find, so `src/search_audit.py` puts the same applicants through the exhaustive search and compares the two. The full tables are in `reports/search_audit.md`.
+
+Applicants with at least one suggestion, out of the 500 sampled:
+
+| Model | Random search | Exhaustive search | Found only by the exhaustive search | Found only by the random search |
+|---|---|---|---|---|
+| Logistic regression | 396 (79.2%) | 396 (79.2%) | 0 | 0 |
+| Gradient boosting (XGBoost) | 266 (53.2%) | 317 (63.4%) | 51 | 0 |
+| Neural network (MLP) | 271 (54.2%) | 293 (58.6%) | 22 | 0 |
+
+**The headline still holds.** The simplest model leaves the most recourse. The gap is smaller than the first version said, because the random search undersold XGBoost by about 10 points and the neural network by about 4. It missed nobody under logistic regression.
+
+**Why it missed some.** The random search only tries a limited number of random points, so it can miss an option that works in a very narrow range. Logistic regression's risk changes smoothly, which likely made its options easy to land on. XGBoost and the neural network can have tiny pockets of approval. That is the likely reason. I have not tested it across the 500.
+
+**What it missed is hard to do.** The table takes each applicant's easiest option on the grid and splits applicants by whether the random search had found anything for them.
+
+| Model | Found by | Applicants | Median effort of the easiest option | Easiest option cuts debt payments by 90% or more |
+|---|---|---|---|---|
+| Gradient boosting (XGBoost) | both searches | 266 | 0.60 | 9.8% |
+| Gradient boosting (XGBoost) | only the exhaustive search | 51 | 2.86 | 90.2% |
+| Neural network (MLP) | both searches | 271 | 0.39 | 13.7% |
+| Neural network (MLP) | only the exhaustive search | 22 | 2.24 | 95.5% |
+
+The random search mostly missed options that are hard to follow. For more than 9 in 10 of the applicants it missed under either model, even the easiest option the grid found means cutting monthly debt payments by at least 90%. For scale, paying off every debt payment scores an effort of 2.0. So the exhaustive search gives a fuller picture of who could get approved. It does not make these two models look better, because most of the extra options would be tough to pull off.
+
+**Where both searches found something,** the exhaustive search's closest suggestion was closer for 227 of 266 applicants under XGBoost and 155 of 271 under the neural network. The random search was closer for 4 applicants, all under XGBoost. Each of those 4 suggestions holds a value the grid does not try: 3 hold an unrounded value the random search kept as a last resort and 1 holds a value between two grid values.
+
+**The other published numbers moved too.** Each one is covered in its own section below.
+
+| The first version said | Under the exhaustive search |
+|---|---|
+| Coverage of 79.2%, 53.2% and 54.2% | 79.2%, 63.4% and 58.6% |
+| The closest option is not the easiest in 64.3% of cases, pooled over the three models | 78.3% under XGBoost, 71.0% under the neural network and 7.7% under logistic regression |
+| Logistic regression almost always offers a single option | The grid found two or more options for 351 of the 396 applicants who had at least one |
+| Applicants with no suggestion under XGBoost average 2.0 payments 90+ days late, against 0.4 | 2.23 against 0.54 |
+| The rules raise coverage by 11.2 points at the same approval rate (95% interval 8.4 to 14.4) | 18.8 points (15.4 to 22.6) |
+| 62 applicants are covered only with the rules and 56.5% of them are asked to cut debt payments by 90% or more | 95 applicants and 82.1% |
+
+The second row and the last one are not like for like. There the first version worked from the up to three suggestions the random search returned per applicant and the audit works from every option the grid found.
 
 ### Effort against distance
 
-Distance says how far a suggestion is. It doesn't say how hard it is. So each suggestion also gets an **effort score**: every change is measured as a share of where the applicant starts, then weighted by how hard that kind of change is to make (card utilization 1, debt payments 2, income 3).
+Distance says how far a suggestion is. It doesn't say how hard it is. So each suggestion also gets an **effort score**: every change is measured as a share of where the applicant starts, then weighted by how hard that kind of change is to make (card utilization 1, debt payments 2, income 3). The **easiest** option is the one with the lowest effort score.
 
-For applicants with more than one option, does the easiest option match the closest one?
+For applicants with two or more options, is the easiest option also the closest one?
 
-| Model | Applicants with 2+ options | Rankings disagree | Share |
+| Model | Applicants with 2+ options | Easiest is not the closest | Share |
 |---|---|---|---|
-| Logistic regression | 1 | 0 | 0.0% |
-| Gradient boosting (XGBoost) | 141 | 100 | 70.9% |
-| Neural network (MLP) | 155 | 91 | 58.7% |
-| All models | 297 | 191 | 64.3% |
+| Logistic regression | 351 | 27 | 7.7% |
+| Gradient boosting (XGBoost) | 290 | 227 | 78.3% |
+| Neural network (MLP) | 259 | 184 | 71.0% |
 
-**With these weights, the closest suggestion is not the easiest one in 64% of the cases where an applicant has more than one option.** Ranking by distance alone would put a harder option first most of the time.
+**With these weights, the closest option is not the easiest one for most applicants who have a choice under XGBoost and the neural network: 78.3% and 71.0%.** Ranking by distance alone would put a harder option first most of the time.
 
-The first example in the app shows it. Distance ranks "cut card utilization from 95% to 58%" last of three options. Effort ranks it first by a wide margin, because the other two also need a 35% raise or halving debt payments. The app lets you switch between the two rankings.
+Logistic regression is the exception. The grid found two or more options for 351 of the 396 applicants who had at least one. For 27 of them the easiest option is not the closest one. In all 27 one of the two is the other with an extra step, so under logistic regression the two rankings never disagree about a different kind of option.
 
-Logistic regression barely appears here because it almost always offers a single option.
+I report each model on its own. Pooled over the three models the share is 48.7% (438 of 900), which hides more than it shows: logistic regression's 351 applicants pull it down while the other two models sit above 70%.
 
-**How much does that depend on the weights?** The three weights are a judgment call, so `src/effort_sensitivity.py` reruns the comparison for every combination of 1, 2 and 3.
+**How this was measured.** The table compares every option the exhaustive search found for an applicant. The first version compared the up to three suggestions the random search returned per applicant and got 64.3% pooled: 70.9% for XGBoost, 58.7% for the neural network and a single logistic regression applicant with a choice. The two sets of numbers are not like for like.
+
+The first example in the app shows the gap. Under XGBoost the closest option is to pay off the monthly debt payments in full. Cutting card utilization from 95% to 58% is last of the three options by distance and first by effort by a wide margin. The app labels the two "Closest" and "Easiest" and lets you switch between the two rankings.
+
+**How much does that depend on the weights?** The three weights are a judgment call, so `src/effort_sensitivity.py` reruns the comparison for every combination of 1, 2 and 3. This check was run on the first version's results: the up to three suggestions per applicant from the random search, pooled over the models. It has not been rerun on the exhaustive search, so its percentages belong next to the first version's 64% and not next to the table above.
 
 | | Easiest option is not the closest |
 |---|---|
@@ -101,7 +145,7 @@ Logistic regression barely appears here because it almost always offers a single
 
 ![Disagreement between effort and distance for each weighting](reports/figures/effort_sensitivity.png)
 
-The disagreement never goes away. It is at least 41% under every weighting and over half under 19 of 25. But my weights sit near the top of the range, so 64% is the generous end. The safer claim is that the easiest option differs from the closest one in roughly 40% to 65% of cases, and in 54% when all three kinds of change are treated as equally hard.
+For the first version's suggestions the disagreement never goes away. It is at least 41% under every weighting and over half under 19 of 25. But my weights sit near the top of the range, so 64% is the generous end. The safer claim is that the easiest option differs from the closest one in roughly 40% to 65% of cases and in 54% when all three kinds of change are treated as equally hard. Under the exhaustive search the weights also decide which option the app calls the easiest.
 
 ### Experiment: building common sense into the model
 
@@ -118,9 +162,9 @@ Plain XGBoost is free to learn any pattern, including ones that make no sense as
 
 The fourth model is the same XGBoost with ten rules built in, listed as `MONOTONE_RULES` in `src/config.py`. Risk may never fall as card utilization, debt or late payments rise. Risk may never rise as income rises.
 
-**Accuracy.** On the test set plain XGBoost scores 0.8617 ROC AUC and 0.3851 PR AUC. With the rules it scores 0.8620 and 0.3891.
+**Accuracy.** Plain XGBoost and XGBoost with rules had nearly identical ROC AUC on this test set: 0.8617 and 0.8620. Their PR AUC was 0.3851 and 0.3891.
 
-**Recourse.** Each comparison uses 500 applicants that both versions reject. There are two, because the F1 rule gives the constrained model a more lenient cutoff, and a more lenient model is easier to get approved by no matter how it was built.
+**Recourse.** Each comparison uses 500 applicants that both versions reject. There are two, because the F1 rule gives the constrained model a more lenient cutoff and a more lenient model is easier to get approved by no matter how it was built. The recourse numbers are from the exhaustive search.
 
 *Same approval rate.* The constrained model's cutoff is moved so both approve the same share of applicants.
 
@@ -129,12 +173,10 @@ The fourth model is the same XGBoost with ten rules built in, listed as `MONOTON
 | Gradient boosting (XGBoost) | 0.192 | 90.9% | 0.374 | 0.514 |
 | XGBoost with monotonic rules | 0.189 | 91.0% | 0.372 | 0.509 |
 
-| Model | Stage | Coverage | Validity | Options per applicant | Mean features changed | Median distance | One feature fix |
-|---|---|---|---|---|---|---|---|
-| Gradient boosting (XGBoost) | dice_raw | 61.8% | 100% | 1.78 | 1.71 | 4.91 | 40.2% |
-| Gradient boosting (XGBoost) | refined | 61.8% | 100% | 1.15 | 1.46 | 2.48 | 51.6% |
-| XGBoost with monotonic rules | dice_raw | 73.0% | 100% | 2.11 | 1.76 | 5.06 | 41.0% |
-| XGBoost with monotonic rules | refined | 73.0% | 100% | 1.42 | 1.51 | 2.71 | 57.6% |
+| Model | Coverage | Validity | Suggestions per applicant | Mean features changed | Median distance | One feature fix |
+|---|---|---|---|---|---|---|
+| Gradient boosting (XGBoost) | 70.6% | 100% | 1.75 | 1.92 | 2.15 | 46.0% |
+| XGBoost with monotonic rules | 89.4% | 100% | 2.09 | 1.88 | 2.40 | 51.6% |
 
 *Each model at its own cutoff.*
 
@@ -143,34 +185,38 @@ The fourth model is the same XGBoost with ten rules built in, listed as `MONOTON
 | Gradient boosting (XGBoost) | 0.192 | 90.9% | 0.374 | 0.514 |
 | XGBoost with monotonic rules | 0.241 | 92.9% | 0.415 | 0.447 |
 
-| Model | Stage | Coverage | Validity | Options per applicant | Mean features changed | Median distance | One feature fix |
-|---|---|---|---|---|---|---|---|
-| Gradient boosting (XGBoost) | dice_raw | 57.0% | 100% | 1.65 | 1.77 | 5.54 | 33.0% |
-| Gradient boosting (XGBoost) | refined | 57.0% | 100% | 1.01 | 1.57 | 3.46 | 44.8% |
-| XGBoost with monotonic rules | dice_raw | 83.8% | 100% | 2.43 | 1.77 | 5.30 | 48.8% |
-| XGBoost with monotonic rules | refined | 83.8% | 100% | 1.59 | 1.47 | 2.49 | 66.0% |
+| Model | Coverage | Validity | Suggestions per applicant | Mean features changed | Median distance | One feature fix |
+|---|---|---|---|---|---|---|
+| Gradient boosting (XGBoost) | 69.4% | 100% | 1.64 | 2.04 | 3.10 | 37.0% |
+| XGBoost with monotonic rules | 96.6% | 100% | 2.26 | 1.80 | 2.17 | 60.6% |
 
-**A closer look.** `src/rules_analysis.py` resamples the data to see which gaps are real, then asks how demanding the suggestions are.
+**A closer look.** `src/rules_analysis.py` resamples the test set to see whether the accuracy gap is real. The audit resamples the applicants to put an interval on the coverage gain, then asks how demanding the suggestions are. The recourse rows are at the same approval rate.
 
 | Question | Result |
 |---|---|
 | Accuracy gap in ROC AUC, rules minus plain | 0.0002, 95% interval −0.0018 to 0.0023 |
 | How often rules scores higher when the test set is resampled | 59% of the time. 50% would be a coin flip |
-| Coverage gain at the same approval rate | 11.2 points, 95% interval 8.4 to 14.4 |
-| Applicants covered by both, only with rules, only by plain | 303, 62 and 6 |
-| Median effort of the easiest option, applicants both cover | 0.48 plain, 0.45 with rules |
-| Median effort of the easiest option, applicants only rules covers | 2.03 |
-| Asked to cut debt payments by 90% or more | 5% of those both cover, 56% of the newly covered |
+| Coverage gain at the same approval rate | 18.8 points, 95% interval 15.4 to 22.6 |
+| Applicants covered by both, only with rules, only by plain | 352, 95 and 1 |
+| Median effort of the easiest option, applicants both cover | 0.52 plain, 0.51 with rules |
+| Median effort of the easiest option, applicants only rules covers | 2.71 |
+| Easiest option cuts debt payments by 90% or more | 14.8% of those both cover, 82.1% of the newly covered |
 
-Effort is the score from the section above.
+Effort is the score from the section above. The easiest option is taken over every option the grid found.
 
-**What I take from this.** The rules cost nothing in accuracy. The two scores are too close to tell apart: when I resampled the test set, the version with rules came out ahead 59% of the time, barely better than a coin flip. The rules do fix the advice. Plain XGBoost moved risk the wrong way on card utilization for 298 of the 300 applicants I tested. The constrained model never did.
+**A proof of when no suggestion exists.** A suggestion has to clear a bar: the risk must end up at least half a percentage point below the cutoff, so it doesn't sit right on the line. The best case moves all three things a suggestion may change as far as they are allowed to go. Under XGBoost with rules, if the best case misses the bar then no allowed change lowers the risk enough to meet the app's safety margin for a suggestion. That model's risk can only fall or stay the same when a feature moves the allowed way, so every other option is a smaller version of the best case and cannot be safer. The exhaustive search agrees with the proof. It found nothing for any applicant whose best case missed the bar: 53 of the 500 at the same approval rate and 17 at the model's own cutoff.
 
-On recourse, the fair comparison is the one at the same approval rate, where coverage rises from 62% to 73%. The 84% figure flatters the constrained model because its own cutoff is more lenient.
+Missing the bar is not the same as being declined. A best case can land under the cutoff and still inside that half point. Then the applicant could be approved but the app has no suggestion to show. The app's message says which of the two it is.
 
-The gain comes with a catch. For the 303 applicants both versions cover, the suggestions are about as easy as before. The 62 newly covered applicants get much harder ones: a median effort of 2.0 against 0.45, and over half are asked to cut their debt payments by 90% or more. Coverage alone would have hidden that. The effort score is what shows it.
+Under the other three models a smaller change can sometimes work better than a bigger one, so a best case that misses the bar only rules out that one combination. The grid found a suggestion anyway for 16 of 120 such applicants under logistic regression, 78 of 261 under XGBoost and 36 of 243 under the neural network.
 
-I would still ship the constrained model, because it is as accurate and its advice never contradicts common sense. I would not claim it gives many more people a realistic way forward. The other caveats are that I chose the ten rules by judgment and tested them on one dataset.
+**What I take from this.** Plain XGBoost and XGBoost with rules had nearly identical ROC AUC on this test set. When I resampled the test set, the version with rules came out ahead 59% of the time, barely better than a coin flip. The rules do fix the advice. Plain XGBoost moved risk the wrong way on card utilization for 298 of the 300 applicants I tested. The constrained model never did.
+
+On recourse, the fair comparison is the one at the same approval rate, where coverage rises from 70.6% to 89.4%. The 96.6% figure flatters the constrained model because its own cutoff is more lenient.
+
+The gain comes with a catch and the exhaustive search made both bigger. The gain is 18.8 points where the first version measured 11.2. For the 352 applicants both versions cover, the easiest option is about as easy either way. For 82.1% of the 95 applicants who got an option only with the rules even the easiest option required cutting monthly debt payments by at least 90%. Coverage alone would have hidden that. The effort score is what shows it.
+
+I would still ship the constrained model, because its ROC AUC is nearly identical, its advice never contradicts common sense and it can say for certain when no allowed change will meet the safety margin. I would not claim it gives many more people a realistic way forward. The other caveats are that I chose the ten rules by judgment and tested them on one dataset.
 
 ## How the recourse step works
 
@@ -178,16 +224,19 @@ I would still ship the constrained model, because it is as accurate and its advi
 
 That choice matters. Late payments are the strongest signal in the data, so locking them means some applicants have no valid suggestion at all. Coverage below 100% is an honest result, not a bug.
 
-**Generate.** DiCE's random search samples points inside each applicant's permitted ranges and keeps the ones the model approves.
+**Search.** The search gives each of the three dials a suggestion may change (card utilization, debt payments and income) a ladder of 51 values, from where the applicant is now to the furthest allowed. It tries every combination (132,651 of them when all three have room to move) and the model approves or declines each one. Most approved combinations are pointless to offer, because nobody would choose the harder one when an easier one already works. So an option is dropped when another approved option asks for the same or less on every dial. The rungs are 2% of the range apart, so the real tipping point can sit between two of them. The search goes back into that last step, splits it into ten smaller ones and keeps the smallest change that still gets approved with half a percentage point to spare. Every value it tries is rounded to a readable number first, so the model has scored each option exactly as it is shown.
 
-**Refine.** Raw candidates are valid but far away, so each one goes through four steps:
+**Which options are shown.** The search often finds a dozen or more options and the app shows up to three. It saves a spot for the closest option and a spot for the easiest, the one with the lowest effort score. The last spot goes to the closest of the rest that offers a different trade-off from both. An option does not count as different when it moves the same dials as one already shown, because that is the same plan with slightly different numbers and not a real alternative, or when it is one already shown with extra steps: more dials moved without asking for at least 20% less on any of them. When one option is both the closest and the easiest it is labelled "Closest and easiest" and two spots are left for alternatives.
 
-1. **Sparsify:** undo any change the flip doesn't need, smallest first.
-2. **Shrink:** bisect along the line back to the applicant and stop at the closest point that is still approved, with half a percentage point to spare.
-3. **Round and verify:** round to readable values, always away from the applicant, then check against the model again.
-4. **Pick distinct options:** keep up to three, closest first, skipping any that is the same advice with extra steps.
+The closest option can still be hard to pull off, so it's worth showing it alongside the lowest-effort option. There's room for one genuinely different alternative and the Distance/Effort switch just changes the order. The first version showed the three closest options that differ. `reports/search_summary.md` counts what that rule would do with everything the grid finds: it would leave the easiest option off the list for 118 of 290 applicants with a choice under XGBoost (40.7%) and 62 of 259 under the neural network (23.9%).
 
-Feature engineering lives inside each model pipeline. A suggestion changes raw inputs like income, and derived features such as debt to income are recomputed automatically.
+The closest and the easiest are both shown even when one is the other with an extra step, because they still give the applicant a real choice. That is the case for 30 of the 500 applicants under XGBoost and 24 under the neural network.
+
+**When nothing is found.** Under the model with rules the search starts with the best case. If that misses the bar, the proof above says nothing else can clear it and the search stops after one prediction. Under the other models "found nothing" means no point on the grid clears the bar. It is not proof that nothing exists.
+
+Feature engineering lives inside each model pipeline. A suggestion changes raw inputs like income. Derived features such as debt to income are recomputed automatically.
+
+**The first version.** The first version generated candidates with DiCE's random search, then cleaned each one up: undo the changes the flip doesn't need, pull it back toward the applicant, round it and keep up to three that differ. That code is still in `src/recourse.py` and its results are in `reports/recourse_summary*.md`, because the audit measures against them.
 
 ## Run it yourself
 
@@ -200,15 +249,17 @@ pip install -r requirements.txt
 
 # put cs-training.csv in data/ first (see data/README.md)
 python -m src.train              # trains the models, writes models/ and reports/
-python -m src.recourse --n 500   # generates and scores recourse, about 3 minutes
-python -m src.compare_rankings   # effort ranking against distance ranking
-python -m src.effort_sensitivity # the same comparison across 25 different weightings
 python -m src.check_rules        # which models break the common sense rules
+python -m src.search_summary     # the exhaustive search: what each applicant is shown, a few minutes
 
-# the monotonic rules experiment: plain XGBoost against XGBoost with rules
+# the first version's random search and the audit against it
+python -m src.recourse --n 500   # generates and scores recourse, about 3 minutes
 python -m src.recourse --models gradient_boosting gradient_boosting_monotone --tag monotone
 python -m src.recourse --models gradient_boosting gradient_boosting_monotone --tag monotone_matched --same-approval-rate
-python -m src.rules_analysis     # are the gaps real, and how demanding are the new suggestions
+python -m src.compare_rankings   # effort ranking against distance ranking
+python -m src.effort_sensitivity # the same comparison across 25 different weightings
+python -m src.rules_analysis     # is the accuracy gap real, plus the rules under the random search
+python -m src.search_audit       # the random search's numbers against the exhaustive search, about 15 minutes
 
 streamlit run app.py
 ```
@@ -217,9 +268,9 @@ If `import xgboost` fails on a Mac with a `libomp` error, run `brew install libo
 
 ## Tests
 
-42 automated checks run on every push through GitHub Actions. They need no Kaggle data, only the trained models in this repo and a few made up applicants.
+301 automated checks run on every push through GitHub Actions. They need no Kaggle data, only the trained models in this repo and a few made up applicants.
 
-They confirm that every suggestion really flips the decision, never touches a locked feature and only moves features the allowed way. They also confirm that the model with monotonic rules never moves risk the wrong way, and that plain XGBoost does, so the check is able to fail.
+They confirm that every suggestion really flips the decision, never touches a locked feature and only moves features the allowed way. They check each step of the exhaustive search against a slow, plain version of the same rule and confirm that the search and the proof never disagree for the model with rules. They confirm that the model with monotonic rules never moves risk the wrong way and that plain XGBoost does, so the check is able to fail. They rebuild the audit's tables on made up applicants where every number can be worked out by hand. They also run the app without a browser and compare what is on the page with what the search returned.
 
 ```bash
 pip install pytest
@@ -234,7 +285,11 @@ src/config.py       column names and the recourse rules
 src/data.py         loading, cleaning and splitting
 src/features.py     feature engineering used inside the pipelines
 src/train.py        trains and compares the three models
-src/recourse.py     DiCE generation, refinement and scoring
+src/search.py       exhaustive recourse search and the rule for which options are shown
+src/best_case.py    the best case check, which is a proof for the model with rules
+src/search_summary.py     what the exhaustive search shows each applicant
+src/search_audit.py       the first version's numbers against the exhaustive search
+src/recourse.py     the first version's search: DiCE generation, refinement and scoring
 src/effort.py       effort score
 src/examples.py     made up applicants used by the app and the tests
 src/compare_rankings.py   effort ranking against distance ranking
@@ -250,7 +305,12 @@ tests/              automated checks
 
 - Suggestions describe what would change **this model's** decision. They are not causal claims about what makes someone less likely to default.
 - Features are treated as independent. In real life paying down a card and lowering debt payments move together.
-- The effort weights are my own judgment. The sensitivity check shows the conclusion survives other weightings, but none of them are fitted to how people actually choose between options. Testing against real choices is the next step.
+- The exhaustive search is exhaustive to its grid and no further. It tries 51 values per feature, so an approved range narrower than one step can slip between two of them. For the models without rules its coverage is a minimum: XGBoost's count rose from 317 of 500 to 320 when the grid was made twice as fine. Only the model with rules has an exact number.
+- A suggestion has to bring the risk half a percentage point below the cutoff. An applicant who could get under the cutoff by less than that counts as having no suggestion.
+- The effort weights are my own judgment and they decide which option counts as the easiest. Other weightings were only tested on the first version's suggestions. None of them are fitted to how people actually choose between options.
+- Effort is measured against where an applicant starts, so paying off a small debt payment scores the same as paying off a large one.
+- What counts as a different option rests on a 20% rule that is a judgment call too.
+- Why the random search missed what it missed is a likely explanation, not a tested one.
 - The cutoff maximizes F1 on validation data. A real lender would set it from the cost of a default against the profit on a good loan.
 
 ## Data

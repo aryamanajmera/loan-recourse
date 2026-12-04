@@ -13,3 +13,7 @@ __pycache__/
 .ipynb_checkpoints/
 .DS_Store
 .env
+
+# Local files that are not part of the project
+.Rhistory
+Claude outputs/

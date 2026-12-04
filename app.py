@@ -2,12 +2,12 @@
 
 Run from the project root:  streamlit run app.py
 """
-import pandas as pd
 import streamlit as st
 
 from src.config import ACTIONABLE, FEATURES, MODEL_NAMES
 from src.examples import EXAMPLES as PRESETS, to_frame
-from src.recourse import load_meta, load_model, make_explainer, p_default, suggest
+from src.recourse import load_meta, load_model, p_default
+from src.search import STEPS, card_names, lowest_risk, obeys_rules, suggest
 
 st.set_page_config(page_title="Loan decisions with recourse", page_icon="🧭", layout="centered")
 
@@ -28,13 +28,41 @@ LABELS = {
 def load_everything():
     meta = load_meta()
     models = {name: load_model(name) for name in MODEL_NAMES}
-    explainers = {name: make_explainer(model, meta) for name, model in models.items()}
-    return meta, models, explainers
+    return meta, models
 
 
 def apply_preset():
     for feature, value in PRESETS[st.session_state["preset"]].items():
         st.session_state[feature] = value
+
+
+def why_no_suggestion(proven: bool, lowest: float, threshold: float) -> str:
+    """What to tell a declined applicant who gets no suggestion.
+
+    `lowest` is the lowest risk the allowed changes reach. `proven` says whether nothing can
+    go lower, which holds for the model with rules, or whether it is only the lowest the search
+    tried. A suggestion needs the risk half a percentage point under the cutoff, so a lowest
+    risk under the cutoff and inside that margin gets a different answer from one over it."""
+    if proven:
+        opening = "No allowed change lowers the risk enough to meet the app's safety margin for a suggestion."
+        reached = "With card utilization, debt payments and income moved as far as allowed the risk would be"
+        how_sure = "Under this model that is proven: no smaller change can do better."
+        no_lower = "Under this model no other allowed change brings the risk lower than that."
+    else:
+        opening = ("The search found no allowed change that lowers the risk enough to meet the app's safety "
+                   "margin for a suggestion.")
+        reached = "The lowest risk among the combinations it tried is"
+        how_sure = (f"It tries {STEPS} values each of card utilization, debt payments and income, so it can miss "
+                    "a change that only works in a very narrow range.")
+        no_lower = how_sure
+    if lowest < threshold:
+        return (f"{opening} The app only suggests a change that brings the risk at least half a percentage "
+                f"point below the cutoff. {reached} {lowest:.2%}. That is below the cutoff of {threshold:.2%}, so "
+                f"this applicant could still be approved, but with less room to spare than the app asks for. {no_lower}")
+    held_by = "something" if proven else "most likely something"
+    return (f"{opening} {reached} {lowest:.1%}, which is not below the cutoff of {threshold:.1%}. {how_sure} "
+            f"What holds the decision is {held_by} a suggestion can't touch, such as payment history, which "
+            "only time changes.")
 
 
 def show(feature: str, value: float) -> str:
@@ -45,7 +73,7 @@ def show(feature: str, value: float) -> str:
     return f"{value:.0f}"
 
 
-meta, models, explainers = load_everything()
+meta, models = load_everything()
 
 # ----------------------------------------------------------------------------
 # Sidebar: the applicant
@@ -79,8 +107,8 @@ applicant = to_frame({feature: st.session_state[feature] for feature in FEATURES
 # ----------------------------------------------------------------------------
 st.title("Loan decisions with recourse")
 st.caption(
-    "A model approves or declines a loan application. When it declines, the app looks for the "
-    "smallest realistic changes that would flip the decision."
+    "A model approves or declines a loan application. When it declines, the app searches for small, "
+    "allowed changes that would flip the decision."
 )
 
 model_label = st.radio("Model", list(MODEL_NAMES.values()), index=1, horizontal=True)
@@ -98,27 +126,22 @@ if approved:
     st.success("This applicant is approved. Try the other examples in the sidebar to see a declined one.")
 else:
     st.subheader("What would change this decision")
-    suggestions = suggest(model, threshold, meta, explainers[model_name], applicant)
+    suggestions = suggest(model, threshold, meta, None, applicant)
+    suggestions["name"] = card_names(suggestions["distance"], suggestions["effort"])
     if suggestions.empty:
-        st.warning(
-            "No realistic change to income, debt payments or card utilization flips this decision. "
-            "It is driven by things a suggestion can't touch, such as payment history, which only time changes."
-        )
-    elif suggestions["effort"].notna().all() and len(suggestions) > 1:
+        st.warning(why_no_suggestion(obeys_rules(model), lowest_risk(model, applicant), threshold))
+    elif len(suggestions) > 1:
         # the closest option is not always the easiest one, so let the reader rank by either
         ranking = st.radio("Rank options by", ["Distance", "Effort"], horizontal=True)
-        suggestions = suggestions.sort_values(ranking.lower())
+        suggestions = suggestions.sort_values(ranking.lower(), kind="stable")
     current = applicant.iloc[0]
-    for number, (_, option) in enumerate(suggestions.iterrows(), start=1):
+    for _, option in suggestions.iterrows():
         with st.container(border=True):
-            st.markdown(f"**Option {number}**")
+            st.markdown(f"**{option['name']}**")
             for feature in ACTIONABLE:
                 if abs(option[feature] - current[feature]) > 1e-9:
                     st.markdown(f"- {LABELS[feature]}: {show(feature, current[feature])} → **{show(feature, option[feature])}**")
-            notes = [f"risk after {option['p_default']:.1%}", f"distance {option['distance']:.2f}"]
-            if pd.notna(option["effort"]):
-                notes.append(f"effort {option['effort']:.2f}")
-            st.caption(" · ".join(notes))
+            st.caption(f"risk after {option['p_default']:.1%} · distance {option['distance']:.2f} · effort {option['effort']:.2f}")
 
 with st.expander("How this works"):
     st.markdown(
@@ -126,11 +149,17 @@ with st.expander("How this works"):
 - Four models are trained on the public *Give Me Some Credit* dataset to estimate the chance a
   borrower falls 90+ days behind within two years. You are looking at **{MODEL_NAMES[model_name]}**.
 - The last one is XGBoost with common sense rules built in, such as "more income never raises the
-  risk". It is as accurate as plain XGBoost and leaves more people a way to flip the decision.
+  risk". Its ROC AUC on the test set is nearly identical to plain XGBoost's. More applicants get a
+  suggestion under it, though for most of those extra applicants even the easiest one means cutting
+  debt payments by 90% or more.
 - An applicant is declined when that estimated risk is at or above the model's cutoff.
-- Suggestions come from [DiCE](https://github.com/interpretml/DiCE), which searches for nearby
-  applicants the model would approve. Each one is then pulled back to the smallest change that still
-  flips the decision and checked against the model again.
+- Suggestions come from an exhaustive search. It tries every combination of {STEPS} values for each
+  of the three things a suggestion may change and keeps the smallest changes that bring the risk
+  below the cutoff with half a percentage point to spare. Every suggestion was checked against the
+  model exactly as it is shown.
+- You see up to three of them: the **closest**, the **easiest** (the one with the lowest effort
+  score) and the closest of the rest that offers a different trade-off. When one suggestion is both
+  the closest and the easiest it says so.
 - Suggestions may lower card utilization, lower monthly debt payments or raise income by up to 50%.
   Age, dependents and past late payments are locked.
 - **Distance** adds up how far each changed feature moves, measured in typical spreads (median

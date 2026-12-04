@@ -12,7 +12,8 @@ For one rejected applicant:
      back inside that last step as far as the model allows.
   4. suggest() shows up to k of them: the closest option, the easiest one by the effort
      score and then the closest of the rest that are different advice from those. It
-     returns the same columns as the random search in recourse.py.
+     returns the same columns as the random search in recourse.py. card_names() says
+     what to call each one.
 
 The search is exhaustive to its resolution and no further. With STEPS = 51 each feature
 moves 2% of its permitted range per step, so a pocket of approval narrower than that can
@@ -25,7 +26,7 @@ stops after one prediction.
 import numpy as np
 import pandas as pd
 
-from .best_case import best_case_fails, clears_bar
+from .best_case import best_case, best_case_fails, clears_bar
 from .config import ACTIONABLE, MIN_SAVING, MONOTONE_RULES, SEED
 from .recourse import ACTIONABLE_FEATURES, p_default, permitted_range, round_outward, score
 
@@ -137,6 +138,21 @@ def options(model, threshold: float, meta: dict, applicant: pd.DataFrame, steps:
     return found.loc[distance.sort_values(kind="stable").index].reset_index(drop=True)
 
 
+def lowest_risk(model, applicant: pd.DataFrame, steps: int = STEPS) -> float:
+    """The lowest risk the allowed changes reach for one applicant (a one row frame).
+
+    For the model with monotonic rules this is the risk at the best case, which nothing in
+    the permitted range can beat. For the other models it is the lowest risk on the grid and
+    a point between two grid values can be lower.
+
+    A suggestion has to clear the bar, which sits SAFETY_MARGIN below the cutoff. So an
+    applicant with no suggestion is in one of two places and this number says which: nothing
+    brings the risk under the cutoff at all, or something does but not by the margin. It
+    comes back as a plain float, the way the app compares a risk with the cutoff."""
+    points = best_case(applicant) if obeys_rules(model) else grid(applicant, steps)
+    return float(p_default(model, points).min())
+
+
 def pick_distinct(change: np.ndarray, k: int) -> list:
     """Positions of up to k options that are really different from each other, the way the
     random search picks them.
@@ -210,6 +226,29 @@ def shortlist(change: np.ndarray, distance: np.ndarray, effort: np.ndarray, k: i
         if i not in keep and not left_out[i] and not same_advice[i, keep].any():
             keep.append(int(i))
     return sorted(keep, key=lambda i: (distance[i], i))
+
+
+def card_names(distance: np.ndarray, effort: np.ndarray) -> list:
+    """What to call each suggestion an applicant is shown: "Closest", "Easiest", "Closest
+    and easiest" or "Another way". The easiest is the one with the lowest effort score.
+
+    `distance` and `effort` are the two scores of the suggestions suggest() returned for
+    one applicant, in any order. With room for two or more, shortlist() always shows the
+    closest option and the easiest one, so the lowest of each score here is the lowest of
+    everything the search found. Ties go the way shortlist() breaks them."""
+    distance, effort = np.asarray(distance, dtype=float), np.asarray(effort, dtype=float)
+    if len(distance) == 0:
+        return []
+    names = ["Another way"] * len(distance)
+    nearest = np.flatnonzero(distance <= distance.min() + SAME)
+    closest = int(nearest[effort[nearest].argmin()])
+    if effort[closest] <= effort.min() + SAME:
+        names[closest] = "Closest and easiest"
+        return names
+    lowest = np.flatnonzero(effort <= effort.min() + SAME)
+    names[closest] = "Closest"
+    names[int(lowest[distance[lowest].argmin()])] = "Easiest"
+    return names
 
 
 def suggest(model, threshold: float, meta: dict, explainer, applicant: pd.DataFrame, k: int = 3,
