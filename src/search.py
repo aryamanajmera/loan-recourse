@@ -10,8 +10,9 @@ For one rejected applicant:
      beats by asking for the same or less on every feature. A grid point can overshoot
      by up to one ladder step, so each point left is sharpened: every feature is pulled
      back inside that last step as far as the model allows.
-  4. suggest() returns up to k of them that are really different from each other, closest
-     first, with the same columns as the random search in recourse.py.
+  4. suggest() shows up to k of them: the closest option, the easiest one by the effort
+     score and then the closest of the rest that are different advice from those. It
+     returns the same columns as the random search in recourse.py.
 
 The search is exhaustive to its resolution and no further. With STEPS = 51 each feature
 moves 2% of its permitted range per step, so a pocket of approval narrower than that can
@@ -30,6 +31,7 @@ from .recourse import ACTIONABLE_FEATURES, p_default, permitted_range, round_out
 
 STEPS = 51       # values tried per feature, counting the applicant's own
 FINE_STEPS = 10  # sharpening splits the last ladder step into this many smaller ones
+SAME = 1e-9      # two changes, two distances or two efforts this close count as equal
 
 
 def obeys_rules(model) -> bool:
@@ -136,12 +138,16 @@ def options(model, threshold: float, meta: dict, applicant: pd.DataFrame, steps:
 
 
 def pick_distinct(change: np.ndarray, k: int) -> list:
-    """Positions of up to k options that are really different from each other.
+    """Positions of up to k options that are really different from each other, the way the
+    random search picks them.
 
     `change` holds how far each option moves each actionable feature, with the options
     sorted closest first. This is the rule recourse.refine uses: walk from closest to
     farthest and skip an option that changes the same set of features as one already kept,
-    or that does not ask for at least MIN_SAVING less on some feature than each one kept."""
+    or that does not ask for at least MIN_SAVING less on some feature than each one kept.
+
+    suggest() does not pick this way. With every option on the table the walk often leaves
+    out the easiest one. src/search_summary.py counts how often."""
     moved = change > 1e-9
     in_the_running = np.ones(len(change), dtype=bool)
     keep = []
@@ -154,13 +160,67 @@ def pick_distinct(change: np.ndarray, k: int) -> list:
     return keep
 
 
+def extra_steps(change: np.ndarray) -> np.ndarray:
+    """Which options are another option with extra steps.
+
+    `change` holds how far each option moves each actionable feature. The answer has a row
+    and a column for every option. Row i, column j is True when option i changes every
+    feature option j changes and at least one more, without asking for at least MIN_SAVING
+    less than j on any feature j changes. Then i is the advice of j with extra steps."""
+    moved = change > SAME
+    changes_more = (moved[:, None] >= moved[None, :]).all(axis=2) & (moved[:, None] != moved[None, :]).any(axis=2)
+    saves = ((change[:, None] <= (1 - MIN_SAVING) * change[None, :] + SAME) & moved[None, :]).any(axis=2)
+    return changes_more & ~saves
+
+
+def shortlist(change: np.ndarray, distance: np.ndarray, effort: np.ndarray, k: int) -> list:
+    """Positions of the options to show, at most k of them, closest first.
+
+    `change` holds how far each option moves each actionable feature. `distance` and
+    `effort` are the two scores of each option. The closest option can still be hard to
+    carry out, so it is always shown next to the easiest one:
+      1. the closest option,
+      2. the option with the lowest effort, unless the closest already has it,
+      3. then, from closest to farthest, each option that is different advice from every
+         option kept so far.
+
+    Two options are the same advice when they change the same set of features or when one
+    is the other with extra steps. An option that is a simpler option with extra steps is
+    left out of step 3 as well, so the simpler one is shown and not the longer version."""
+    if len(change) == 0 or k < 1:
+        return []
+    moved = change > SAME
+    extra = extra_steps(change)
+    same_advice = (moved[:, None] == moved[None, :]).all(axis=2) | extra | extra.T
+    # Start with the options that change the fewest features, so an option is only left
+    # out because of a simpler one that has not been left out itself.
+    left_out = np.zeros(len(change), dtype=bool)
+    for features_changed in range(2, change.shape[1] + 1):
+        rows = moved.sum(axis=1) == features_changed
+        left_out[rows] = (extra[rows] & ~left_out).any(axis=1)
+
+    nearest = np.flatnonzero(distance <= distance.min() + SAME)
+    keep = [int(nearest[effort[nearest].argmin()])]  # when several are equally close, the easiest of them
+    if k >= 2 and effort[keep[0]] > effort.min() + SAME:
+        lowest = np.flatnonzero(effort <= effort.min() + SAME)
+        keep.append(int(lowest[distance[lowest].argmin()]))
+    for i in np.argsort(distance, kind="stable"):
+        if len(keep) == k:
+            break
+        if i not in keep and not left_out[i] and not same_advice[i, keep].any():
+            keep.append(int(i))
+    return sorted(keep, key=lambda i: (distance[i], i))
+
+
 def suggest(model, threshold: float, meta: dict, explainer, applicant: pd.DataFrame, k: int = 3,
             seed: int = SEED, steps: int = STEPS) -> pd.DataFrame:
-    """Up to k suggestions for one rejected applicant (a one row frame), closest first.
+    """Up to k suggestions for one rejected applicant (a one row frame), closest first. They
+    are the ones shortlist() picks out of everything the search found.
 
     Takes the same arguments as recourse.suggest and returns the same columns, so one can
     be swapped for the other. A grid needs no explainer and no seed, so both are ignored."""
     x = applicant.iloc[0]
-    found = options(model, threshold, meta, applicant, steps)
+    found = score(model, threshold, meta, x, options(model, threshold, meta, applicant, steps))
     change = (found[ACTIONABLE_FEATURES] - x[ACTIONABLE_FEATURES].astype(float)).abs().to_numpy()
-    return score(model, threshold, meta, x, found.iloc[pick_distinct(change, k)].reset_index(drop=True))
+    keep = shortlist(change, found["distance"].to_numpy(), found["effort"].to_numpy(), k)
+    return found.iloc[keep].reset_index(drop=True)

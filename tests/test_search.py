@@ -3,8 +3,9 @@ suggestion has to keep.
 
 A random search can only report what it happened to find. A grid can say more: at its
 resolution nothing was missed. These tests cover the grid itself, the two steps that thin
-it out and sharpen it, the bar it shares with the best case check and the promise that the
-search and the proof never disagree for the model with monotonic rules.
+it out and sharpen it, the rule that picks the few options an applicant is shown, the bar
+the search shares with the best case check and the promise that the search and the proof
+never disagree for the model with monotonic rules.
 """
 import itertools
 
@@ -21,7 +22,9 @@ from src.best_case import best_case, best_case_fails, clears_bar
 from src.config import ACTIONABLE, MAX_INCREASE, MIN_SAVING, MODEL_NAMES, ROUND_TO, SAFETY_MARGIN
 from src.examples import EXAMPLES, to_frame
 from src.recourse import p_default
-from src.search import FINE_STEPS, STEPS, grid, ladders, obeys_rules, options, pick_distinct, suggest, unbeaten
+from src.search import (
+    FINE_STEPS, STEPS, extra_steps, grid, ladders, obeys_rules, options, pick_distinct, shortlist, suggest, unbeaten,
+)
 
 ALL_MODELS = pytest.mark.parametrize("name", list(MODEL_NAMES))
 CUTOFF = 0.2
@@ -145,7 +148,7 @@ def test_unbeaten_matches_its_definition(shape, share_cleared):
 
 
 # ---------------------------------------------------------------------------
-# pick_distinct: the rule that keeps options really different from each other
+# pick_distinct: the rule the random search uses to keep options really different
 # ---------------------------------------------------------------------------
 
 def walk_in_refine(change: np.ndarray, k: int) -> list:
@@ -179,6 +182,212 @@ def test_pick_distinct_matches_the_walk_in_refine(k):
     for _ in range(300):
         change = rng.choice(sizes, size=(rng.integers(1, 40), 3)) * np.array([0.01, 10.0, 10.0])
         assert pick_distinct(change, k) == walk_in_refine(change, k)
+
+
+# ---------------------------------------------------------------------------
+# extra_steps: is one option the advice of another with extra steps
+# ---------------------------------------------------------------------------
+
+def is_extra_steps(longer: np.ndarray, shorter: np.ndarray) -> bool:
+    """The definition, for one pair of options."""
+    changed_by_longer, changed_by_shorter = set(np.flatnonzero(longer > 1e-9)), set(np.flatnonzero(shorter > 1e-9))
+    saves = any(longer[feature] <= (1 - MIN_SAVING) * shorter[feature] + 1e-9 for feature in changed_by_shorter)
+    return changed_by_longer > changed_by_shorter and not saves
+
+
+def test_extra_steps_on_small_examples():
+    """Columns are how far card utilization, debt payments and income move."""
+    pay_down_cards = [0.30, 0, 0]
+
+    def is_the_first_with_extra_steps(option):
+        both = extra_steps(np.array([pay_down_cards, option], dtype=float))
+        assert not both[0, 1] and not both[0, 0] and not both[1, 1]
+        return bool(both[1, 0])
+
+    assert is_the_first_with_extra_steps([0.29, 0, 50])       # nearly as much to pay down plus a raise
+    assert is_the_first_with_extra_steps([0.30, 900, 600])
+    assert not is_the_first_with_extra_steps([0.20, 0, 500])  # a third less to pay down
+    assert not is_the_first_with_extra_steps([0.40, 0, 0])    # the same feature and nothing more
+    assert not is_the_first_with_extra_steps([0, 900, 0])     # another feature altogether
+    assert not is_the_first_with_extra_steps([0, 900, 600])
+
+    cards_and_debt = np.array([[0.17, 170, 0], [0.17, 150, 30], [0.17, 110, 130], [0.10, 170, 0]])
+    assert extra_steps(cards_and_debt)[:, 0].tolist() == [False, True, False, False]  # $110 is a third less than $170
+    assert extra_steps(cards_and_debt[:0]).shape == (0, 0)
+
+
+def test_exactly_20_percent_less_counts_as_a_saving():
+    """8 points is exactly 20% less than 10. Worked out from the applicant's own value the
+    two numbers carry rounding noise, which must not decide the answer."""
+    assert MIN_SAVING == 0.2
+    for start in (0.95, 0.57, 0.3, 1.13):
+        ten_points, eight_points, nine_points = (start - (start - points / 100) for points in (10, 8, 9))
+        change = np.array([[ten_points, 0, 0], [eight_points, 0, 330], [nine_points, 0, 330]])
+        assert extra_steps(change)[:, 0].tolist() == [False, False, True], start
+
+
+def test_extra_steps_matches_its_definition():
+    rng = np.random.default_rng(5)
+    sizes = np.array([0, 0, 1, 2, 4, 5, 8, 10])  # few values, so exact 20% savings come up often
+    for _ in range(200):
+        change = rng.choice(sizes, size=(rng.integers(1, 25), 3)) * np.array([0.01, 10.0, 10.0])
+        expected = [[is_extra_steps(longer, shorter) for shorter in change] for longer in change]
+        assert extra_steps(change).tolist() == expected
+
+
+# ---------------------------------------------------------------------------
+# shortlist: the few options an applicant is shown out of everything the search found
+# ---------------------------------------------------------------------------
+
+def shortlist_the_slow_way(change: np.ndarray, distance: np.ndarray, effort: np.ndarray, k: int) -> list:
+    """The rule, one option at a time."""
+    if len(change) == 0 or k < 1:
+        return []
+    everyone = range(len(change))
+    features = [set(np.flatnonzero(row > 1e-9)) for row in change]
+
+    def same_advice(i, j):
+        longer_version = is_extra_steps(change[i], change[j]) or is_extra_steps(change[j], change[i])
+        return features[i] == features[j] or longer_version
+
+    left_out = set()
+    for features_changed in (2, 3):  # simpler options first
+        left_out |= {i for i in everyone if len(features[i]) == features_changed
+                     and any(is_extra_steps(change[i], change[j]) for j in everyone if j not in left_out)}
+
+    closest = min((i for i in everyone if distance[i] <= min(distance) + 1e-9), key=lambda i: (effort[i], i))
+    keep = [closest]
+    if k >= 2 and effort[closest] > min(effort) + 1e-9:
+        keep.append(min((i for i in everyone if effort[i] <= min(effort) + 1e-9), key=lambda i: (distance[i], i)))
+    for i in sorted(everyone, key=lambda i: (distance[i], i)):
+        if len(keep) == k:
+            break
+        if i not in keep and i not in left_out and not any(same_advice(i, j) for j in keep):
+            keep.append(i)
+    return sorted(keep, key=lambda i: (distance[i], i))
+
+
+def pick(options: list, k: int = 3) -> list:
+    """shortlist() for options written as (cards, debt, income, distance, effort)."""
+    table = np.array(options, dtype=float).reshape(-1, 5)
+    return shortlist(table[:, :3], table[:, 3], table[:, 4], k)
+
+
+#                  cards  debt  income  distance  effort
+PAY_OFF_DEBT    = (0,     1900, 0,      1.73,     2.00)
+A_BIT_OF_ALL    = (0.23,  190,  630,    2.12,     0.89)
+CARDS_AND_DEBT  = (0.22,  800,  0,      2.23,     1.07)
+PAY_DOWN_CARDS  = (0.37,  0,    0,      2.52,     0.39)
+
+
+def test_the_closest_and_the_easiest_come_first_then_the_closest_that_differs():
+    """The closest option is the hardest of these four and the easiest is the farthest."""
+    four = [PAY_OFF_DEBT, A_BIT_OF_ALL, CARDS_AND_DEBT, PAY_DOWN_CARDS]
+    assert pick(four, k=1) == [0]
+    assert pick(four, k=2) == [0, 3]
+    assert pick(four, k=3) == [0, 1, 3]
+    assert pick(four, k=4) == pick(four, k=9) == [0, 1, 2, 3]
+    assert pick(four, k=0) == pick([], k=3) == []
+    assert pick_distinct(np.array(four)[:, :3], 3) == [0, 1, 2]  # the three closest never reach the easiest
+
+
+def test_one_option_can_be_both_the_closest_and_the_easiest():
+    three = [(0.10, 0, 0, 0.68, 0.11), (0, 1690, 0, 1.54, 1.78), (0, 540, 2100, 1.75, 2.07)]
+    assert pick(three, k=1) == [0]
+    assert pick(three, k=2) == [0, 1]
+    assert pick(three, k=3) == [0, 1, 2]
+
+
+def test_the_closest_and_the_easiest_are_shown_even_when_they_are_the_same_advice():
+    assert pick([(0.10, 800, 0, 1.0, 2.0), (0.40, 100, 0, 2.0, 0.5)]) == [0, 1]    # the same two features
+    assert pick([(0.12, 0, 40, 0.82, 0.16), (0.14, 0, 0, 0.93, 0.14)]) == [0, 1]  # the second with a small raise
+
+
+def test_an_option_that_is_the_same_advice_as_one_shown_is_passed_over():
+    shown = (0.30, 0, 0, 1.0, 0.3)  # the closest and the easiest
+    something_else = (0, 0, 900, 2.0, 3.0)
+    assert pick([shown, (0.29, 0, 50, 1.1, 0.4), something_else]) == [0, 2]   # the one shown with an extra step
+    assert pick([shown, (0.20, 0, 500, 1.2, 0.9), something_else], k=2) == [0, 1]  # a third less to pay down
+    two_features = (0.10, 800, 0, 1.0, 1.0)
+    assert pick([two_features, (0.30, 200, 0, 1.5, 1.2), something_else]) == [0, 2]  # the same two features again
+
+
+def test_the_short_version_of_an_option_shown_is_passed_over_too():
+    """The closest option has to be shown. Its short version next to it would be the same advice twice."""
+    closest, short_version, easiest = (0.17, 150, 30, 1.3128, 0.50), (0.17, 170, 0, 1.3131, 0.51), (0, 0, 400, 2.0, 0.2)
+    assert pick([closest, short_version, easiest]) == [0, 2]
+
+
+def test_no_option_is_shown_next_to_a_version_of_itself_with_extra_steps():
+    """The closest option is always shown, here although it is the easiest one with extra
+    steps. The option in between is the closest with a raise on top, so it is not shown
+    next to it."""
+    closest, with_a_raise, easiest = (0.60, 9, 0, 1.0, 2.6), (0.52, 9, 850, 3.0, 2.9), (0.73, 0, 0, 5.0, 0.73)
+    assert pick([closest, with_a_raise, easiest]) == [0, 2]
+    assert pick([with_a_raise, easiest]) == [0, 1]  # without the closest it is different advice from the easiest
+
+
+def test_a_longer_version_gives_way_to_the_simpler_option():
+    """The second option is the third with $20 less debt to pay off and a $30 raise. The
+    simpler one is shown, where the walk of the random search shows both."""
+    four = [(0.04, 0, 1470, 1.15, 1.09), (0.17, 150, 30, 1.3128, 0.3583), (0.17, 170, 0, 1.3131, 0.3579),
+            (0.22, 0, 0, 1.50, 0.23)]
+    assert pick(four) == [0, 2, 3]
+    assert pick_distinct(np.array(four)[:, :3], 3) == [0, 1, 2]
+
+
+def test_an_option_is_only_left_out_because_of_one_that_is_not_left_out_itself():
+    """The second option is the third with extra steps and the third is the last with extra
+    steps. Next to the last one the second is still different advice: 52 points to pay
+    down where the last asks for 73."""
+    closest, cards_debt_income, cards_and_debt, cards = (0, 500, 0, 1.0, 3.0), (0.52, 9, 850, 4.06, 2.9), \
+        (0.60, 9, 0, 4.10, 2.6), (0.73, 0, 0, 4.97, 0.73)
+    longer = extra_steps(np.array([closest, cards_debt_income, cards_and_debt, cards])[:, :3])
+    assert longer[1, 2] and longer[2, 3] and not longer[1, 3]
+    assert pick([closest, cards_debt_income, cards_and_debt, cards]) == [0, 1, 3]
+    assert pick([closest, cards_and_debt, cards]) == [0, 2]
+
+
+def test_ties_go_to_the_easier_and_then_the_closer_option():
+    equally_close = [(0.30, 0, 0, 2.0, 0.9), (0, 600, 0, 2.0, 0.5)]
+    assert pick(equally_close, k=1) == [1]
+    assert pick(equally_close, k=3) == [0, 1]
+    equally_easy = [(0, 0, 500, 1.0, 0.8), (0, 300, 0, 3.0, 0.3), (0.20, 0, 0, 2.0, 0.3)]
+    assert pick(equally_easy, k=2) == [0, 2]
+
+
+def test_rounding_noise_does_not_make_two_options_out_of_one():
+    """A distance or an effort that differs in the twelfth decimal is the same number."""
+    noise = 1e-12
+    assert pick([(0.30, 0, 0, 2.0, 0.9), (0, 600, 0, 2.0 + noise, 0.5)], k=1) == [1]  # equally close, so the easier
+    # the closest is as easy as any, so it is both and the second place goes to different advice
+    assert pick([(0.30, 0, 0, 1.0, 0.5 + noise), (0.40, 0, 0, 2.0, 0.5), (0, 0, 900, 3.0, 2.0)], k=2) == [0, 2]
+    assert pick([(0, 0, 500, 1.0, 0.8), (0, 300, 0, 3.0, 0.3), (0.20, 0, 0, 2.0, 0.3 + noise)], k=2) == [0, 2]
+
+
+def test_shortlist_does_not_depend_on_the_order_of_the_options():
+    four = np.array([PAY_OFF_DEBT, A_BIT_OF_ALL, CARDS_AND_DEBT, PAY_DOWN_CARDS])
+    for order in itertools.permutations(range(4)):
+        shuffled = four[list(order)]
+        assert [order[i] for i in pick(shuffled)] == [0, 1, 3]
+
+
+@pytest.mark.parametrize("k", [1, 2, 3, 5])
+def test_shortlist_matches_the_rule_applied_one_option_at_a_time(k):
+    rng = np.random.default_rng(k)
+    sizes = np.array([0, 0, 1, 2, 4, 5, 8, 10])  # few values, so ties and exact 20% savings come up often
+    cards_shown = set()
+    for round_number in range(300):
+        change = rng.choice(sizes, size=(rng.integers(1, 40), 3)) * np.array([0.01, 10.0, 10.0])
+        change = change[(change > 0).any(axis=1)]  # the applicant unchanged is never an option
+        if round_number % 2:
+            distance, effort = change @ np.array([100, 0.1, 0.1]), change @ np.array([100, 0.2, 0.3])
+        else:
+            distance, effort = rng.integers(1, 6, len(change)) / 2, rng.integers(1, 6, len(change)) / 4
+        expected = shortlist_the_slow_way(change, distance, effort, k)
+        assert shortlist(change, distance, effort, k) == expected
+        cards_shown.add(len(expected))
+    assert cards_shown >= set(range(1, min(k, 3) + 1))
 
 
 # ---------------------------------------------------------------------------
@@ -320,12 +529,9 @@ def test_every_suggested_value_is_rounded(name, declined, suggestions):
 
 
 @ALL_MODELS
-def test_options_are_different_from_each_other_and_closest_first(name, declined, suggestions):
+def test_suggestions_are_different_from_each_other_and_closest_first(name, suggestions):
     assert not suggestions[name][CHANGEABLE].duplicated().any()
     assert suggestions[name]["distance"].is_monotonic_increasing
-    # no two options change the same set of features
-    moved = (suggestions[name][CHANGEABLE] - declined.iloc[0][CHANGEABLE]).abs() > 1e-9
-    assert not moved.duplicated().any()
 
 
 @ALL_MODELS
@@ -339,6 +545,56 @@ def test_same_input_gives_the_same_suggestions(name, models, meta, explainers, d
 def test_k_sets_how_many_suggestions_come_back(name, models, meta, declined, suggestions):
     only_one = suggest(models[name], meta["thresholds"][name], meta, None, declined, k=1)
     pd.testing.assert_frame_equal(only_one, suggestions[name].head(1))
+
+
+@ALL_MODELS
+def test_two_suggestions_are_the_closest_and_the_easiest_option(name, models, meta, declined):
+    model, cutoff = models[name], meta["thresholds"][name]
+    everything = recourse.score(model, cutoff, meta, declined.iloc[0], options(model, cutoff, meta, declined))
+    two = suggest(model, cutoff, meta, None, declined, k=2)
+    assert 1 <= len(two) <= 2
+    assert two["distance"].min() == everything["distance"].min()
+    assert two["effort"].min() == everything["effort"].min()
+
+
+def test_the_app_example_gets_the_closest_the_easiest_and_one_more(models, meta, declined):
+    """Cards 95%, debt payments $1,900, income $4,200. Under plain XGBoost paying cards down
+    to 58% is the easiest of the 15 options the grid finds and the farthest, so the three
+    closest never included it. Under the model with rules the option between the other two
+    is the simpler of two versions that are $20 of debt and a $30 raise apart."""
+    plain = suggest(models["gradient_boosting"], meta["thresholds"]["gradient_boosting"], meta, None, declined)
+    rules = suggest(models[RULES_MODEL], meta["thresholds"][RULES_MODEL], meta, None, declined)
+    assert CHANGEABLE == ["revolving_utilization", "monthly_debt", "monthly_income"]
+    assert np.allclose(plain[CHANGEABLE], [[0.95, 0, 4200], [0.72, 1710, 4830], [0.58, 1900, 4200]])
+    assert np.allclose(rules[CHANGEABLE], [[0.91, 1900, 5670], [0.78, 1730, 4200], [0.73, 1900, 4200]])
+    assert plain["effort"].idxmin() == rules["effort"].idxmin() == 2  # last by distance, first by effort
+
+
+@ALL_MODELS
+def test_suggest_shows_what_shortlist_picks_out_of_every_option(name, models, meta, crowd):
+    model, cutoff = models[name], meta["thresholds"][name]
+    declined = crowd[p_default(model, crowd) >= cutoff].head(30)
+    how_many = set()
+    for applicant in one_by_one(declined):
+        x = applicant.iloc[0]
+        everything = recourse.score(model, cutoff, meta, x, options(model, cutoff, meta, applicant, steps=11))
+        shown = suggest(model, cutoff, meta, None, applicant, steps=11)
+        change = (everything[CHANGEABLE] - x[CHANGEABLE]).abs().to_numpy()
+        distance, effort = everything["distance"].to_numpy(), everything["effort"].to_numpy()
+        keep = shortlist(change, distance, effort, 3)
+        pd.testing.assert_frame_equal(shown, everything.iloc[keep].reset_index(drop=True))
+        how_many.add(len(shown))
+        if everything.empty:
+            continue
+        assert keep == sorted(keep) and len(set(keep)) == len(keep) <= 3
+        assert distance[keep].min() == distance.min() and effort[keep].min() == effort.min()
+        # every suggestion but the closest and the easiest is different advice from all the others shown
+        longer, moved = extra_steps(change[keep]), change[keep] > 1e-9
+        for i in np.flatnonzero((distance[keep] > distance.min()) & (effort[keep] > effort.min())):
+            for j in set(range(len(keep))) - {i}:
+                assert not (moved[i] == moved[j]).all() and not longer[i, j] and not longer[j, i]
+    # logistic regression rarely has more than one piece of advice to give
+    assert how_many >= ({1} if name == "logistic_regression" else {1, 2, 3})
 
 
 @ALL_MODELS
