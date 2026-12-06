@@ -312,6 +312,10 @@ tests/              automated checks
 - What counts as a different option rests on a 20% rule that is a judgment call too.
 - Why the random search missed what it missed is a likely explanation, not a tested one.
 - The cutoff maximizes F1 on validation data. A real lender would set it from the cost of a default against the profit on a good loan.
+- Every suggestion is checked against a model that was trained once. Whether it would still flip the decision after the model is retrained has not been tested and the half a percentage point of margin was not sized for that.
+- Every result comes from one dataset. None of the findings has been checked on a second one.
+- Whether coverage or effort differs by age has not been checked. The data has age but no sex or race, so even that fairness check would be a narrow one.
+- The grid search is practical here because only three features can change. With up to 51 values per feature, the grid has at most 132,651 combinations. Each additional feature with 51 values would multiply the full grid size by 51. I have not tested this approach on data with many adjustable features.
 
 ## Data
 
