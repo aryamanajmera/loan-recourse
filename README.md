@@ -284,12 +284,13 @@ app.py              Streamlit app
 src/config.py       column names and the recourse rules
 src/data.py         loading, cleaning and splitting
 src/features.py     feature engineering used inside the pipelines
-src/train.py        trains and compares the three models
+src/train.py        trains and compares the four models
 src/search.py       exhaustive recourse search and the rule for which options are shown
+src/shared.py       loading the models and the helpers both searches share
 src/best_case.py    the best case check, which is a proof for the model with rules
 src/search_summary.py     what the exhaustive search shows each applicant
 src/search_audit.py       the first version's numbers against the exhaustive search
-src/recourse.py     the first version's search: DiCE generation, refinement and scoring
+src/recourse.py     the first version's search: DiCE generation and refinement
 src/effort.py       effort score
 src/examples.py     made up applicants used by the app and the tests
 src/compare_rankings.py   effort ranking against distance ranking
