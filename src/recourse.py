@@ -7,41 +7,27 @@ For one rejected applicant:
      pull each candidate back toward the applicant until it sits just inside
      approval, round it, check it against the model again and keep up to k
      options that are really different from each other, closest first.
-  3. score() measures validity, sparsity and distance.
+  3. score() measures validity, sparsity, distance and effort.
+
+score() and the other helpers this shares with the grid search live in shared.py,
+which never loads DiCE.
 
 Run from the project root:  python -m src.recourse --n 500
 """
 import argparse
-import json
 import os
 import warnings
 from contextlib import redirect_stderr, redirect_stdout
 
 import dice_ml
-import joblib
 import numpy as np
 import pandas as pd
 from raiutils.exceptions import UserConfigValidationException
 
 from .config import (
-    ACTIONABLE, BASE_MODELS, FEATURES, INTEGER_FEATURES, MAX_INCREASE, MIN_SAVING, MODEL_NAMES,
-    MODELS_DIR, REPORTS_DIR, ROUND_TO, SAFETY_MARGIN, SEED, TARGET,
+    BASE_MODELS, FEATURES, INTEGER_FEATURES, MIN_SAVING, MODEL_NAMES, REPORTS_DIR, SAFETY_MARGIN, SEED, TARGET,
 )
-from .effort import effort_score
-
-ACTIONABLE_FEATURES = list(ACTIONABLE)
-
-
-def load_model(name: str):
-    return joblib.load(MODELS_DIR / f"{name}.joblib")
-
-
-def load_meta() -> dict:
-    return json.loads((MODELS_DIR / "meta.json").read_text())
-
-
-def p_default(model, X: pd.DataFrame) -> np.ndarray:
-    return model.predict_proba(X[FEATURES])[:, 1]
+from .shared import ACTIONABLE_FEATURES, load_meta, load_model, p_default, permitted_range, round_outward, score
 
 
 def make_explainer(model, meta: dict):
@@ -51,17 +37,6 @@ def make_explainer(model, meta: dict):
     precision |= {"revolving_utilization": ["float", 3], "monthly_income": ["float", 0], "monthly_debt": ["float", 0]}
     data = dice_ml.Data(features=ranges, outcome_name=TARGET, type_and_precision=precision)
     return dice_ml.Dice(data, dice_ml.Model(model=model, backend="sklearn"), method="random")
-
-
-def permitted_range(x: pd.Series) -> dict:
-    """Where each actionable feature may move for this applicant. Features with no room are left out."""
-    ranges = {}
-    for feature, direction in ACTIONABLE.items():
-        value = float(x[feature])
-        low, high = (0.0, value) if direction == "down" else (value, value * (1 + MAX_INCREASE))
-        if high > low:
-            ranges[feature] = [low, high]
-    return ranges
 
 
 def dice_candidates(explainer, applicant: pd.DataFrame, threshold: float, n: int = 30, seed: int = SEED) -> pd.DataFrame:
@@ -85,21 +60,6 @@ def dice_candidates(explainer, applicant: pd.DataFrame, threshold: float, n: int
     if found is None:
         return applicant.iloc[0:0]
     return found[FEATURES].astype(applicant[FEATURES].dtypes.to_dict()).reset_index(drop=True)
-
-
-def score(model, threshold: float, meta: dict, x: pd.Series, cfs: pd.DataFrame) -> pd.DataFrame:
-    """Add validity, sparsity, distance and effort columns to counterfactuals for applicant x."""
-    out = cfs.copy()
-    delta = (cfs[ACTIONABLE_FEATURES] - x[ACTIONABLE_FEATURES].astype(float)).abs()
-    out["p_default"] = p_default(model, cfs) if len(cfs) else []
-    out["valid"] = out["p_default"] < threshold                 # does the decision flip?
-    out["features_changed"] = (delta > 1e-9).sum(axis=1)        # sparsity
-    out["distance"] = (delta / pd.Series(meta["mad"])).sum(axis=1)  # proximity, in MADs. Lower = closer
-    try:
-        out["effort"] = [effort_score(x, row, meta) for _, row in cfs.iterrows()]
-    except NotImplementedError:
-        out["effort"] = np.nan
-    return out
 
 
 def sparsify(model, threshold: float, meta: dict, x: pd.Series, cfs: pd.DataFrame) -> pd.DataFrame:
@@ -136,22 +96,6 @@ def shrink(model, threshold: float, x: pd.Series, cfs: pd.DataFrame, steps: int 
         low = np.where(approved, low, mid)
     trial[ACTIONABLE_FEATURES] = start + high[:, None] * direction
     return trial
-
-
-def round_outward(x: pd.Series, cfs: pd.DataFrame) -> pd.DataFrame:
-    """Round suggested values to friendly steps, always away from the applicant's
-    current value so rounding can't undo the flip. Stays inside the permitted range."""
-    out = cfs.copy()
-    ranges = permitted_range(x)
-    for feature, direction in ACTIONABLE.items():
-        step = ROUND_TO[feature]
-        changed = (out[feature] - x[feature]).abs() > 1e-9
-        scaled = out.loc[changed, feature] / step
-        rounded = ((np.floor(scaled) if direction == "down" else np.ceil(scaled)) * step).round(6)
-        if feature in ranges:
-            rounded = rounded.clip(*ranges[feature])
-        out.loc[changed, feature] = rounded
-    return out
 
 
 def refine(model, threshold: float, meta: dict, applicant: pd.DataFrame, candidates: pd.DataFrame, k: int = 3) -> pd.DataFrame:

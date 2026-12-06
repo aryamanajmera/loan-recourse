@@ -11,7 +11,7 @@ import pandas as pd
 
 from .config import FEATURES, MODEL_NAMES, REPORTS_DIR, SEED
 from .data import prepare
-from .recourse import load_model, p_default
+from .shared import load_model, p_default
 
 # feature -> (values to sweep, +1 if risk should never fall as the feature rises, -1 if it should never rise)
 SWEEPS = {

@@ -16,7 +16,7 @@ from sklearn.metrics import roc_auc_score
 
 from .config import REPORTS_DIR, SEED, TARGET
 from .data import prepare
-from .recourse import load_model, p_default
+from .shared import load_model, p_default
 
 PLAIN, RULES = "gradient_boosting", "gradient_boosting_monotone"
 RESAMPLES = 2000

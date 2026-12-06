@@ -7,7 +7,8 @@ import pytest
 
 from src.config import ACTIONABLE, FEATURES, MAX_INCREASE, MODEL_NAMES, SAFETY_MARGIN
 from src.examples import EXAMPLES, to_frame
-from src.recourse import p_default, suggest
+from src.recourse import suggest
+from src.shared import p_default
 
 LOCKED = [feature for feature in FEATURES if feature not in ACTIONABLE]
 ALL_MODELS = pytest.mark.parametrize("name", list(MODEL_NAMES))

@@ -6,8 +6,8 @@ import streamlit as st
 
 from src.config import ACTIONABLE, FEATURES, MODEL_NAMES
 from src.examples import EXAMPLES as PRESETS, to_frame
-from src.recourse import load_meta, load_model, p_default
 from src.search import STEPS, card_names, lowest_risk, obeys_rules, suggest
+from src.shared import load_meta, load_model, p_default
 
 st.set_page_config(page_title="Loan decisions with recourse", page_icon="🧭", layout="centered")
 

@@ -16,12 +16,12 @@ from src import search_summary
 from src.best_case import clears_bar
 from src.config import BASE_MODELS, MIN_SAVING, MODEL_NAMES, TARGET
 from src.examples import EXAMPLES, to_frame
-from src.recourse import p_default, score
 from src.search import options, suggest
 from src.search_audit import COMPARISONS, PLAIN, RULES, cutoffs, sampled
 from src.search_summary import (
     SHOWN, closest_and_easiest_table, count_table, look, look_at_everyone, report, shown_table,
 )
+from src.shared import p_default, score
 
 CUTOFF = 0.2
 MAXED_OUT = to_frame(EXAMPLES["Maxed out cards"])  # 95% utilization, $1,900 debt payments, $4,200 income

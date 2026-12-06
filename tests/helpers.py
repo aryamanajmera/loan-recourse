@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 
 from src.config import ACTIONABLE, FEATURES, INTEGER_FEATURES
-from src.recourse import permitted_range
+from src.shared import permitted_range
 
 CHANGEABLE = list(ACTIONABLE)
 LOCKED = [feature for feature in FEATURES if feature not in ACTIONABLE]
@@ -49,7 +49,7 @@ def made_up_applicants(n: int, seed: int = 0) -> pd.DataFrame:
 
 
 def far_ends(applicants: pd.DataFrame) -> pd.DataFrame:
-    """The far end of every permitted range, read from recourse.permitted_range. A feature
+    """The far end of every permitted range, read from shared.permitted_range. A feature
     with no room to move stays where it is."""
     far = applicants[CHANGEABLE].copy()
     for index, x in applicants.iterrows():

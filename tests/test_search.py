@@ -21,11 +21,11 @@ from src import recourse
 from src.best_case import best_case, best_case_fails, clears_bar
 from src.config import ACTIONABLE, MAX_INCREASE, MIN_SAVING, MODEL_NAMES, ROUND_TO, SAFETY_MARGIN
 from src.examples import EXAMPLES, to_frame
-from src.recourse import p_default
 from src.search import (
     FINE_STEPS, STEPS, card_names, extra_steps, grid, ladders, lowest_risk, obeys_rules, options, pick_distinct, shortlist,
     suggest, unbeaten,
 )
+from src.shared import p_default, score
 
 ALL_MODELS = pytest.mark.parametrize("name", list(MODEL_NAMES))
 CUTOFF = 0.2
@@ -675,7 +675,7 @@ def test_k_sets_how_many_suggestions_come_back(name, models, meta, declined, sug
 @ALL_MODELS
 def test_two_suggestions_are_the_closest_and_the_easiest_option(name, models, meta, declined):
     model, cutoff = models[name], meta["thresholds"][name]
-    everything = recourse.score(model, cutoff, meta, declined.iloc[0], options(model, cutoff, meta, declined))
+    everything = score(model, cutoff, meta, declined.iloc[0], options(model, cutoff, meta, declined))
     two = suggest(model, cutoff, meta, None, declined, k=2)
     assert 1 <= len(two) <= 2
     assert two["distance"].min() == everything["distance"].min()
@@ -705,7 +705,7 @@ def test_the_names_are_true_of_everything_the_search_found(name, models, meta, c
     declined = crowd[p_default(model, crowd) >= cutoff].head(30)
     seen = set()
     for applicant in one_by_one(declined):
-        everything = recourse.score(model, cutoff, meta, applicant.iloc[0], options(model, cutoff, meta, applicant, steps=11))
+        everything = score(model, cutoff, meta, applicant.iloc[0], options(model, cutoff, meta, applicant, steps=11))
         shown = suggest(model, cutoff, meta, None, applicant, steps=11)
         called = card_names(shown["distance"], shown["effort"])
         seen.update(called)
@@ -726,7 +726,7 @@ def test_suggest_shows_what_shortlist_picks_out_of_every_option(name, models, me
     how_many = set()
     for applicant in one_by_one(declined):
         x = applicant.iloc[0]
-        everything = recourse.score(model, cutoff, meta, x, options(model, cutoff, meta, applicant, steps=11))
+        everything = score(model, cutoff, meta, x, options(model, cutoff, meta, applicant, steps=11))
         shown = suggest(model, cutoff, meta, None, applicant, steps=11)
         change = (everything[CHANGEABLE] - x[CHANGEABLE]).abs().to_numpy()
         distance, effort = everything["distance"].to_numpy(), everything["effort"].to_numpy()

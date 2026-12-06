@@ -19,7 +19,8 @@ from helpers import (
 from src.best_case import best_case, best_case_fails
 from src.config import BASE_MODELS, SAFETY_MARGIN
 from src.examples import EXAMPLES, to_frame
-from src.recourse import p_default, suggest
+from src.recourse import suggest
+from src.shared import p_default
 
 # Where to look inside a permitted range. Each row is one point and each number says how far
 # one feature has moved: 0 is where the applicant stands and 1 is the far end. The first

@@ -28,7 +28,7 @@ import pandas as pd
 
 from .best_case import best_case, best_case_fails, clears_bar
 from .config import ACTIONABLE, MIN_SAVING, MONOTONE_RULES, SEED
-from .recourse import ACTIONABLE_FEATURES, p_default, permitted_range, round_outward, score
+from .shared import ACTIONABLE_FEATURES, p_default, permitted_range, round_outward, score
 
 STEPS = 51       # values tried per feature, counting the applicant's own
 FINE_STEPS = 10  # sharpening splits the last ladder step into this many smaller ones

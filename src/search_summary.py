@@ -17,9 +17,9 @@ import pandas as pd
 from .best_case import clears_bar
 from .config import FEATURES, REPORTS_DIR
 from .data import prepare
-from .recourse import ACTIONABLE_FEATURES, load_meta, load_model, score
 from .search import SAME, STEPS, extra_steps, options, pick_distinct, shortlist
 from .search_audit import COMPARISONS, SAMPLED, by_model, cutoffs, label, markdown, sampled, share
+from .shared import ACTIONABLE_FEATURES, load_meta, load_model, score
 
 SHOWN = 3  # suggestions an applicant is shown at most, as in the app
 

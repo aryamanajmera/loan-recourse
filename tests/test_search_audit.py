@@ -16,7 +16,6 @@ from src import recourse, search_audit
 from src.best_case import best_case_fails
 from src.config import ACTIONABLE, BASE_MODELS, MODEL_NAMES, ROUND_TO, SEED, TARGET
 from src.examples import EXAMPLES, to_frame
-from src.recourse import p_default, score
 from src.search import ladders, options
 from src.search_audit import (
     BETWEEN, COMPARISONS, ON_GRID, PLAIN, RULES, UNROUNDED, audit, best_case_table, closest_table, coverage_table,
@@ -24,6 +23,7 @@ from src.search_audit import (
     newly_covered_table, proof_table, random_search, ranking_table, report, resolution_table, sampled,
     saved_suggestions, why_closer,
 )
+from src.shared import p_default, score
 
 CUTOFF = 0.2
 MAXED_OUT = to_frame(EXAMPLES["Maxed out cards"])  # 95% utilization, $4,200 income, $1,900 debt payments

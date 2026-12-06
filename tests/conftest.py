@@ -6,7 +6,8 @@ import pytest
 from helpers import NO_WAY_OUT, NOTHING_TO_CHANGE, made_up_applicants
 from src.config import MODEL_NAMES
 from src.examples import EXAMPLES, to_frame
-from src.recourse import load_meta, load_model, make_explainer
+from src.recourse import make_explainer
+from src.shared import load_meta, load_model
 
 
 @pytest.fixture(scope="session")

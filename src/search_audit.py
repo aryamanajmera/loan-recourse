@@ -25,8 +25,8 @@ import pandas as pd
 from .best_case import best_case_fails, clears_bar
 from .config import ACTIONABLE, BASE_MODELS, FEATURES, MODEL_NAMES, REPORTS_DIR, ROUND_TO, SEED
 from .data import prepare
-from .recourse import ACTIONABLE_FEATURES, load_meta, load_model, p_default, permitted_range, score
 from .search import STEPS, grid, ladders, obeys_rules, options
+from .shared import ACTIONABLE_FEATURES, load_meta, load_model, p_default, permitted_range, score
 
 PLAIN, RULES = "gradient_boosting", "gradient_boosting_monotone"
 SAMPLED = 500                    # applicants per comparison, as in the published runs
