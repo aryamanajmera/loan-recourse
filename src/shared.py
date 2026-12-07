@@ -28,12 +28,18 @@ def p_default(model, X: pd.DataFrame) -> np.ndarray:
     return model.predict_proba(X[FEATURES])[:, 1]
 
 
-def permitted_range(x: pd.Series) -> dict:
-    """Where each actionable feature may move for this applicant. Features with no room are left out."""
+def permitted_range(x: pd.Series, income_limit: float | None = None) -> dict:
+    """Where each actionable feature may move for this applicant. Features with no room are left out.
+
+    `income_limit` caps how high income may go, on top of the 50% rule. The app and the report
+    scripts leave it out. The API passes the highest income it accepts, so every suggestion it
+    returns is an applicant it would accept."""
     ranges = {}
     for feature, direction in ACTIONABLE.items():
         value = float(x[feature])
         low, high = (0.0, value) if direction == "down" else (value, value * (1 + MAX_INCREASE))
+        if feature == "monthly_income" and income_limit is not None:
+            high = max(value, min(high, income_limit))
         if high > low:
             ranges[feature] = [low, high]
     return ranges
@@ -54,11 +60,11 @@ def score(model, threshold: float, meta: dict, x: pd.Series, cfs: pd.DataFrame) 
     return out
 
 
-def round_outward(x: pd.Series, cfs: pd.DataFrame) -> pd.DataFrame:
+def round_outward(x: pd.Series, cfs: pd.DataFrame, income_limit: float | None = None) -> pd.DataFrame:
     """Round suggested values to friendly steps, always away from the applicant's
     current value so rounding can't undo the flip. Stays inside the permitted range."""
     out = cfs.copy()
-    ranges = permitted_range(x)
+    ranges = permitted_range(x, income_limit)
     for feature, direction in ACTIONABLE.items():
         step = ROUND_TO[feature]
         changed = (out[feature] - x[feature]).abs() > 1e-9

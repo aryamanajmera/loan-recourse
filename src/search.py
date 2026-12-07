@@ -22,6 +22,9 @@ slip between two grid points.
 The model with monotonic rules does not need the grid to know when nothing exists. If its
 best case misses the bar, best_case.py proves no suggestion can clear it and the search
 stops after one prediction.
+
+Functions that build a permitted range take `income_limit`, which caps how high income may
+go. The app and the report scripts leave it out. The API passes it.
 """
 import numpy as np
 import pandas as pd
@@ -42,29 +45,30 @@ def obeys_rules(model) -> bool:
     return getattr(final_step, "monotone_constraints", None) == MONOTONE_RULES
 
 
-def rounded(x: pd.Series, feature: str, values: np.ndarray) -> np.ndarray:
+def rounded(x: pd.Series, feature: str, values: np.ndarray, income_limit: float | None = None) -> np.ndarray:
     """Values of one feature rounded the way a suggestion is shown: to a friendly step,
     away from the applicant's current value and never past the end of the permitted range."""
     frame = pd.DataFrame({name: np.full(len(values), float(x[name])) for name in ACTIONABLE})
     frame[feature] = values
-    return round_outward(x, frame)[feature].to_numpy()
+    return round_outward(x, frame, income_limit)[feature].to_numpy()
 
 
-def ladders(x: pd.Series, steps: int = STEPS) -> dict:
+def ladders(x: pd.Series, steps: int = STEPS, income_limit: float | None = None) -> dict:
     """The values to try for each actionable feature. Every ladder starts at the applicant's
     own value and ends at the far end of the permitted range. A feature with no room to
     move has one value."""
     values = {feature: np.array([float(x[feature])]) for feature in ACTIONABLE}
-    for feature, (low, high) in permitted_range(x).items():
+    for feature, (low, high) in permitted_range(x, income_limit).items():
         far_end = low if ACTIONABLE[feature] == "down" else high
-        values[feature] = pd.unique(rounded(x, feature, np.linspace(float(x[feature]), far_end, steps)))
+        ladder = np.linspace(float(x[feature]), far_end, steps)
+        values[feature] = pd.unique(rounded(x, feature, ladder, income_limit))
     return values
 
 
-def grid(applicant: pd.DataFrame, steps: int = STEPS) -> pd.DataFrame:
+def grid(applicant: pd.DataFrame, steps: int = STEPS, income_limit: float | None = None) -> pd.DataFrame:
     """Every combination of the ladder values for a one row frame. The first row is the
     applicant unchanged and the last row is the best case."""
-    values = ladders(applicant.iloc[0], steps)
+    values = ladders(applicant.iloc[0], steps, income_limit)
     mesh = np.meshgrid(*values.values(), indexing="ij")
     points = applicant.loc[applicant.index.repeat(mesh[0].size)].reset_index(drop=True)
     for feature, column in zip(values, mesh):
@@ -90,7 +94,8 @@ def unbeaten(clears: np.ndarray) -> np.ndarray:
     return clears & ~beaten
 
 
-def sharpen(model, threshold: float, x: pd.Series, points: pd.DataFrame, previous: np.ndarray) -> pd.DataFrame:
+def sharpen(model, threshold: float, x: pd.Series, points: pd.DataFrame, previous: np.ndarray,
+            income_limit: float | None = None) -> pd.DataFrame:
     """Pull grid points that clear the bar back toward the applicant, one feature at a time.
 
     `previous` holds, for every point and feature, the ladder value one step closer to the
@@ -104,7 +109,8 @@ def sharpen(model, threshold: float, x: pd.Series, points: pd.DataFrame, previou
     trial = points.loc[points.index.repeat(len(share))].reset_index(drop=True)
     for j, feature in enumerate(ACTIONABLE_FEATURES):
         near, far = previous[:, j], current[:, j].copy()
-        inside = rounded(x, feature, (near[:, None] + share * (far - near)[:, None]).ravel()).reshape(len(points), -1)
+        between = (near[:, None] + share * (far - near)[:, None]).ravel()
+        inside = rounded(x, feature, between, income_limit).reshape(len(points), -1)
         trial[ACTIONABLE_FEATURES] = np.repeat(current, len(share), axis=0)
         trial[feature] = inside.ravel()
         clears = clears_bar(p_default(model, trial), threshold).reshape(inside.shape)
@@ -115,30 +121,31 @@ def sharpen(model, threshold: float, x: pd.Series, points: pd.DataFrame, previou
     return sharp
 
 
-def options(model, threshold: float, meta: dict, applicant: pd.DataFrame, steps: int = STEPS) -> pd.DataFrame:
+def options(model, threshold: float, meta: dict, applicant: pd.DataFrame, steps: int = STEPS,
+            income_limit: float | None = None) -> pd.DataFrame:
     """Every option the search found for one rejected applicant (a one row frame), closest
     first. The model has scored each one exactly as it is returned. An empty frame means no
     grid point clears the bar."""
     x = applicant.iloc[0]
-    if obeys_rules(model) and best_case_fails(model, threshold, applicant)[0]:
+    if obeys_rules(model) and best_case_fails(model, threshold, applicant, income_limit)[0]:
         return applicant.iloc[0:0]  # proven: nothing in the permitted range clears the bar
-    values = ladders(x, steps)
+    values = ladders(x, steps, income_limit)
     shape = [len(ladder) for ladder in values.values()]
-    points = grid(applicant, steps)
+    points = grid(applicant, steps, income_limit)
     clears = clears_bar(p_default(model, points), threshold).reshape(shape)
     keep = np.flatnonzero(unbeaten(clears))
     if len(keep) == 0:
         return applicant.iloc[0:0]
     position = np.unravel_index(keep, shape)  # where each kept point sits on each ladder
     previous = np.column_stack([ladder[np.maximum(at - 1, 0)] for ladder, at in zip(values.values(), position)])
-    found = sharpen(model, threshold, x, points.iloc[keep], previous)
+    found = sharpen(model, threshold, x, points.iloc[keep], previous, income_limit)
     change = (found[ACTIONABLE_FEATURES] - x[ACTIONABLE_FEATURES].astype(float)).abs()
     change = change[(change > 1e-9).any(axis=1)]  # the applicant unchanged is not a suggestion
     distance = (change / pd.Series(meta["mad"])).sum(axis=1)
     return found.loc[distance.sort_values(kind="stable").index].reset_index(drop=True)
 
 
-def lowest_risk(model, applicant: pd.DataFrame, steps: int = STEPS) -> float:
+def lowest_risk(model, applicant: pd.DataFrame, steps: int = STEPS, income_limit: float | None = None) -> float:
     """The lowest risk the allowed changes reach for one applicant (a one row frame).
 
     For the model with monotonic rules this is the risk at the best case, which nothing in
@@ -149,8 +156,18 @@ def lowest_risk(model, applicant: pd.DataFrame, steps: int = STEPS) -> float:
     applicant with no suggestion is in one of two places and this number says which: nothing
     brings the risk under the cutoff at all, or something does but not by the margin. It
     comes back as a plain float, the way the app compares a risk with the cutoff."""
-    points = best_case(applicant) if obeys_rules(model) else grid(applicant, steps)
+    points = best_case(applicant, income_limit) if obeys_rules(model) else grid(applicant, steps, income_limit)
     return float(p_default(model, points).min())
+
+
+def lowest_point(model, applicant: pd.DataFrame, steps: int = STEPS, income_limit: float | None = None) -> pd.DataFrame:
+    """The point lowest_risk() reads its risk from, as a one row frame: the best case for the
+    model with monotonic rules and the lowest risk point on the grid for the others. When two
+    grid points tie the one nearer the start of the grid wins."""
+    if obeys_rules(model):
+        return best_case(applicant, income_limit).reset_index(drop=True)
+    points = grid(applicant, steps, income_limit)
+    return points.iloc[[int(np.argmin(p_default(model, points)))]].reset_index(drop=True)
 
 
 def pick_distinct(change: np.ndarray, k: int) -> list:

@@ -16,9 +16,10 @@ import pandas as pd
 from .config import ACTIONABLE, FEATURES, MAX_INCREASE, SAFETY_MARGIN
 
 
-def best_case(applicants: pd.DataFrame) -> pd.DataFrame:
+def best_case(applicants: pd.DataFrame, income_limit: float | None = None) -> pd.DataFrame:
     """Each applicant with every actionable feature moved as far as config allows: "down"
-    features to zero and "up" features raised by MAX_INCREASE.
+    features to zero and "up" features raised by MAX_INCREASE. With `income_limit` income
+    also stops at that limit (as in shared.permitted_range) and never falls below where it starts.
 
     Returns a new frame with the same columns, types and index. Locked features are untouched.
     """
@@ -27,7 +28,10 @@ def best_case(applicants: pd.DataFrame) -> pd.DataFrame:
         if direction == "down":
             best[feature] = 0.0
         else:
-            best[feature] = applicants[feature] * (1 + MAX_INCREASE)
+            raised = applicants[feature] * (1 + MAX_INCREASE)
+            if feature == "monthly_income" and income_limit is not None:
+                raised = np.maximum(applicants[feature], np.minimum(raised, income_limit))
+            best[feature] = raised
     return best
 
 
@@ -40,12 +44,12 @@ def clears_bar(risk, threshold: float) -> np.ndarray:
     return np.asarray(risk) < float(threshold) - SAFETY_MARGIN
 
 
-def best_case_fails(model, threshold: float, applicants: pd.DataFrame) -> np.ndarray:
+def best_case_fails(model, threshold: float, applicants: pd.DataFrame, income_limit: float | None = None) -> np.ndarray:
     """One True or False per applicant. True means the best case still misses the bar a
     suggestion has to clear, which is risk below threshold minus SAFETY_MARGIN.
 
     For a model that obeys MONOTONE_RULES, True means no suggestion exists for that
-    applicant. For any other model it proves nothing.
+    applicant. For any other model it proves nothing. `income_limit` is passed on to best_case.
     """
-    risk = model.predict_proba(best_case(applicants)[FEATURES])[:, 1]
+    risk = model.predict_proba(best_case(applicants, income_limit)[FEATURES])[:, 1]
     return ~clears_bar(risk, threshold)
