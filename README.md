@@ -10,7 +10,9 @@ The first version found suggestions with a random search. This version checks ev
 
 **Live app:** https://loan-recourse.streamlit.app
 
-*Free hosting puts the app to sleep when nobody has used it for a while. If you see a sleep screen, click the wake button and give it about a minute.*
+**Live API:** https://loan-recourse-api.onrender.com/docs
+
+*Free hosting puts both to sleep when nobody has used them for a while. If the app shows a sleep screen, click the wake button and give it about a minute. The API wakes by itself when a request arrives and that first request can take about a minute.*
 
 ![The app showing three options for a declined applicant](reports/figures/app.png)
 
@@ -21,7 +23,7 @@ The first version found suggestions with a random search. This version checks ev
 3. **Searches for recourse.** For applicants every model rejects, an exhaustive search tries every combination of the allowed changes on a grid and keeps the smallest ones that flip the decision. Each applicant is shown up to three: the closest, the easiest and one more.
 4. **Scores the suggestions** on validity, sparsity, proximity and effort, then compares the three models on how much recourse they leave people.
 5. **Checks itself.** The first version used a random search. An audit puts its published numbers next to the exhaustive search and reports what moved.
-6. **Serves it** in a Streamlit app where you can enter an applicant and see the decision and the options.
+6. **Serves it** two ways: a Streamlit app where you can enter an applicant and see the decision and the options, plus [a web API](#the-api) that answers the same questions as JSON.
 
 ## Results
 
@@ -204,7 +206,7 @@ The fourth model is the same XGBoost with ten rules built in, listed as `MONOTON
 
 Effort is the score from the section above. The easiest option is taken over every option the grid found.
 
-**A proof of when no suggestion exists.** A suggestion has to clear a bar: the risk must end up at least half a percentage point below the cutoff, so it doesn't sit right on the line. The best case moves all three things a suggestion may change as far as they are allowed to go. Under XGBoost with rules, if the best case misses the bar then no allowed change lowers the risk enough to meet the app's safety margin for a suggestion. That model's risk can only fall or stay the same when a feature moves the allowed way, so every other option is a smaller version of the best case and cannot be safer. The exhaustive search agrees with the proof. It found nothing for any applicant whose best case missed the bar: 53 of the 500 at the same approval rate and 17 at the model's own cutoff.
+**A proof of when no suggestion exists.** A suggestion has to clear a bar: the risk must end up more than half a percentage point below the cutoff, so it doesn't sit right on the line. The best case moves all three things a suggestion may change as far as they are allowed to go. Under XGBoost with rules, if the best case misses the bar then no allowed change lowers the risk enough to meet the app's safety margin for a suggestion. That model's risk can only fall or stay the same when a feature moves the allowed way, so every other option is a smaller version of the best case and cannot be safer. The exhaustive search agrees with the proof. It found nothing for any applicant whose best case missed the bar: 53 of the 500 at the same approval rate and 17 at the model's own cutoff.
 
 Missing the bar is not the same as being declined. A best case can land under the cutoff and still inside that half point. Then the applicant could be approved but the app has no suggestion to show. The app's message says which of the two it is.
 
@@ -224,7 +226,7 @@ I would still ship the constrained model, because its ROC AUC is nearly identica
 
 That choice matters. Late payments are the strongest signal in the data, so locking them means some applicants have no valid suggestion at all. Coverage below 100% is an honest result, not a bug.
 
-**Search.** The search gives each of the three dials a suggestion may change (card utilization, debt payments and income) a ladder of 51 values, from where the applicant is now to the furthest allowed. It tries every combination (132,651 of them when all three have room to move) and the model approves or declines each one. Most approved combinations are pointless to offer, because nobody would choose the harder one when an easier one already works. So an option is dropped when another approved option asks for the same or less on every dial. The rungs are 2% of the range apart, so the real tipping point can sit between two of them. The search goes back into that last step, splits it into ten smaller ones and keeps the smallest change that still gets approved with half a percentage point to spare. Every value it tries is rounded to a readable number first, so the model has scored each option exactly as it is shown.
+**Search.** The search gives each of the three dials a suggestion may change (card utilization, debt payments and income) a ladder of up to 51 values, from where the applicant is now to the furthest allowed. It tries every combination (132,651 of them when all three have room to move) and the model approves or declines each one. Most approved combinations are pointless to offer, because nobody would choose the harder one when an easier one already works. So an option is dropped when another approved option asks for the same or less on every dial. The rungs are 2% of the range apart, so the real tipping point can sit between two of them. The search goes back into that last step, splits it into ten smaller ones and keeps the smallest change that still gets approved with half a percentage point to spare. Every value it tries is rounded to a readable number first, so the model has scored each option exactly as it is shown.
 
 **Which options are shown.** The search often finds a dozen or more options and the app shows up to three. It saves a spot for the closest option and a spot for the easiest, the one with the lowest effort score. The last spot goes to the closest of the rest that offers a different trade-off from both. An option does not count as different when it moves the same dials as one already shown, because that is the same plan with slightly different numbers and not a real alternative, or when it is one already shown with extra steps: more dials moved without asking for at least 20% less on any of them. When one option is both the closest and the easiest it is labelled "Closest and easiest" and two spots are left for alternatives.
 
@@ -237,6 +239,101 @@ The closest and the easiest are both shown even when one is the other with an ex
 Feature engineering lives inside each model pipeline. A suggestion changes raw inputs like income. Derived features such as debt to income are recomputed automatically.
 
 **The first version.** The first version generated candidates with DiCE's random search, then cleaned each one up: undo the changes the flip doesn't need, pull it back toward the applicant, round it and keep up to three that differ. That code is still in `src/recourse.py` and its results are in `reports/recourse_summary*.md`, because the audit measures against them.
+
+## The API
+
+**Docs page:** https://loan-recourse-api.onrender.com/docs
+
+The API lets you choose one of the app's four models and see its decision for a loan applicant, its estimated risk of default and its approval cutoff. If the model declines the applicant, the API runs the same search as the app and returns up to three suggestions that would each bring the estimated risk more than half a percentage point below the cutoff. I wrote the API contract before any code to define what you can send and what each endpoint returns.
+
+| Endpoint | What it returns |
+|---|---|
+| `POST /score` | The decision, the estimated default risk and the model's approval cutoff |
+| `POST /recourse` | The same, plus up to three suggestions for a declined applicant. With no suggestion it says whether the search found a change that gets under the cutoff, whether having no suggestion is proven and the lowest risk reached |
+| `GET /models` | The four models, their cutoffs and whether each can prove that no suggestion exists |
+| `GET /health` | `{"status":"ok"}` once the service is awake. It scores nothing |
+
+A request is one JSON object with the model's name and the ten applicant fields. The docs page lists every field with its range and lets you send a request from the browser. This request is the app's first example:
+
+```bash
+curl -X POST https://loan-recourse-api.onrender.com/score \
+  -H "Content-Type: application/json" \
+  -d '{"model": "gradient_boosting", "revolving_utilization": 95, "monthly_income": 4200, "monthly_debt": 1900, "open_credit_lines": 4, "real_estate_loans": 0, "age": 33, "dependents": 1, "late_30_59": 2, "late_60_89": 0, "late_90": 0}'
+```
+
+```json
+{
+  "model": "gradient_boosting",
+  "decision": "declined",
+  "estimated_default_risk": 0.25482866168022156,
+  "approval_cutoff": 0.1917981505393982
+}
+```
+
+Sent to `/recourse`, the same applicant gets three suggestions. This is the easiest one:
+
+```json
+{
+  "label": "Easiest",
+  "changes": {"revolving_utilization": {"from": 95, "to": 58}},
+  "estimated_default_risk_after": 0.15793657302856445,
+  "distance": 2.5212594126876113,
+  "effort": 0.3894736842105263
+}
+```
+
+### What a caller can count on
+
+- The API uses the values the caller sends. It rejects an invalid request with every problem listed at once and never rounds a value, caps it or fills in a missing field.
+- It uses applicant values only to answer the request. It never saves them or writes them to logs.
+- Every suggestion is scored again on its own before it is returned. Applying its changes and sending them to `/score` with the same model gives the exact risk shown, on the same running service.
+- Only XGBoost with monotonic rules can prove that no allowed change clears the safety margin. Under the other three models the search can miss a change between the values it checks.
+- The API stops a suggested income at $100,000 a month, the most it accepts as input, so every suggestion is an applicant `/score` accepts. The app has no such ceiling, so for an income above $66,667 a month the two can suggest different changes.
+
+### How fast it is
+
+Seconds for one request from my Mac to the live service on 2026-12-08, condensed from `reports/api_live_51_steps.md`. Each row for a declined applicant pools the answers with suggestions and the answers with none.
+
+| Request | Median | Slowest |
+|---|---|---|
+| `/health`, which does no work | 0.09 | 0.18 |
+| `/score`, any model | 0.10 to 0.11 | 0.35 |
+| `/recourse`, approved applicant | 0.10 to 0.11 | 0.20 |
+| `/recourse`, declined, logistic regression | 0.97 | 1.30 |
+| `/recourse`, declined, neural network | 1.45 | 3.28 |
+| `/recourse`, declined, XGBoost with monotonic rules | 3.38 | 4.74 |
+| `/recourse`, declined, XGBoost | 3.66 | 6.57 |
+
+A score took about a tenth of a second at the median. So did a recourse request for an approved applicant, because it skips the search. For a declined applicant the median answer took from about 1 second to 3.7 depending on the model. When plain XGBoost found no suggestion the median rose to 5.65 seconds, because the API then scores the grid a second time to find the lowest risk it can report. XGBoost with rules answered the same kind of request in a median of 0.39 seconds, because it can stop after one check.
+
+I tested 24 made up applicants under each model from one Mac on one day, sending one request at a time. Every time includes the network trip to Render and a free service shares its hardware, so the same request can take longer at another hour. The service runs one search at a time, so a search waits its turn when another is already running. No number here includes that wait.
+
+`reports/api_benchmark.md` has the same measurement for the image in a container on my Mac, held to the free tier's limits of a tenth of a CPU and 512 MB. Memory peaked at 333 MB there.
+
+### After a quiet period
+
+Render puts a free service to sleep after 15 minutes without a request. My first `/health` request after 17 quiet minutes waited 37.27 seconds for the service to wake. The request was held and then answered, with no error first. [Render's docs](https://render.com/docs/faq) say waking takes about a minute, so expect the first request after a quiet period to be slow.
+
+All 192 answers matched byte for byte before and after the sleep and `/score` returned the exact risk shown for all 80 suggestions both times. I promise that exact match only on the same running service, because I tested one wake, could not verify which hardware Render used and didn't test a restart from the dashboard.
+
+### The rate limit
+
+The API allows 30 requests in any 60 seconds per client address, counted across `/score` and `/recourse` together. A caller over the limit gets HTTP 429 with a `Retry-After` header that says how many seconds to wait. Callers who share an address share the limit. `/health`, `/models` and the docs page are never counted.
+
+The first deployment counted Render's proxy addresses and not callers, so every caller shared the same counts. I configured the service to use the client address supplied by Cloudflare and then tested it. The first 30 requests from my Mac succeeded, request 31 returned 429 with a wait of 57 seconds and neither made up address header I sent, `CF-Connecting-IP` or `X-Forwarded-For`, let me pass as another caller. That run is in `reports/api_live_51_steps.md`.
+
+In a separate check by hand that morning my phone got a 200 on one request over 5G while my Mac was still getting 429s, confirming separate counts for those two addresses in that test. That check is not in the report.
+
+### Settings
+
+The service reads these from the environment. None is a secret.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `SEARCH_STEPS` | 51 | The most values the search's grid has per field |
+| `RATE_LIMIT` and `RATE_WINDOW` | 30 and 60 | Requests allowed per client address in that many seconds |
+| `CLIENT_HEADER` | not set | The header a proxy writes the caller's address into, so the rate limit counts callers and not the proxy. On Render it is `CF-Connecting-IP`. Set it only where a proxy sets that header on every request. Anywhere else a caller can write it and pass as someone new each time |
+| `ALLOWED_ORIGINS` | none | Sites whose pages may call the API from a browser |
 
 ## Run it yourself
 
@@ -262,6 +359,18 @@ python -m src.rules_analysis     # is the accuracy gap real, plus the rules unde
 python -m src.search_audit       # the random search's numbers against the exhaustive search, about 15 minutes
 
 streamlit run app.py
+
+# the web API on http://127.0.0.1:8000, with its docs page at /docs
+pip install -r requirements-api.txt
+python -m uvicorn api.main:app
+
+# the same API as a container on http://localhost:10000
+docker build -t loan-recourse-api .
+docker run --rm -p 10000:10000 loan-recourse-api
+
+# how the two API reports were made
+python -m src.api_benchmark      # the container held to the free tier's limits, about 20 minutes
+python -m src.api_live https://loan-recourse-api.onrender.com   # the live service, about 38 minutes, most of it waiting
 ```
 
 If `import xgboost` fails on a Mac with a `libomp` error, run `brew install libomp`.
@@ -270,7 +379,7 @@ If `import xgboost` fails on a Mac with a `libomp` error, run `brew install libo
 
 939 automated checks run on every push through GitHub Actions. They need no Kaggle data, only the trained models in this repo and a few made up applicants.
 
-They confirm that every suggestion really flips the decision, never touches a locked feature and only moves features the allowed way. They check each step of the exhaustive search against a slow, plain version of the same rule and confirm that the search and the proof never disagree for the model with rules. They confirm that the model with monotonic rules never moves risk the wrong way and that plain XGBoost does, so the check is able to fail. They rebuild the audit's tables on made up applicants where every number can be worked out by hand. They also run the app without a browser and compare what is on the page with what the search returned.
+They confirm that every suggestion really flips the decision, never touches a locked feature and only moves features the allowed way. They check each step of the exhaustive search against a slow, plain version of the same rule and confirm that the search and the proof never disagree for the model with rules. They confirm that the model with monotonic rules never moves risk the wrong way and that plain XGBoost does, so the check is able to fail. They rebuild the audit's tables on made up applicants where every number can be worked out by hand. They also run the app without a browser and compare what is on the page with what the search returned. They hold the API to its contract as well: what it accepts and refuses, that `/score` gives every suggestion the identical risk and that no applicant value reaches a log.
 
 ```bash
 pip install -r requirements.txt -r requirements-api.txt pytest httpx2
@@ -310,7 +419,7 @@ tests/              automated checks
 
 - Suggestions describe what would change **this model's** decision. They are not causal claims about what makes someone less likely to default.
 - Features are treated as independent. In real life paying down a card and lowering debt payments move together.
-- The exhaustive search is exhaustive to its grid and no further. It tries 51 values per feature, so an approved range narrower than one step can slip between two of them. For the models without rules its coverage is a minimum: XGBoost's count rose from 317 of 500 to 320 when the grid was made twice as fine. Only the model with rules has an exact number.
+- The exhaustive search is exhaustive to its grid and no further. It tries up to 51 values per feature, so an approved range narrower than one step can slip between two of them. For the models without rules its coverage is a minimum: XGBoost's count rose from 317 of 500 to 320 when the grid was made twice as fine. Only the model with rules has an exact number.
 - A suggestion has to bring the risk half a percentage point below the cutoff. An applicant who could get under the cutoff by less than that counts as having no suggestion.
 - The effort weights are my own judgment and they decide which option counts as the easiest. Other weightings were only tested on the first version's suggestions. None of them are fitted to how people actually choose between options.
 - Effort is measured against where an applicant starts, so paying off a small debt payment scores the same as paying off a large one.
@@ -321,6 +430,10 @@ tests/              automated checks
 - Every result comes from one dataset. None of the findings has been checked on a second one.
 - Whether coverage or effort differs by age has not been checked. The data has age but no sex or race, so even that fairness check would be a narrow one.
 - The grid search is practical here because only three features can change. With up to 51 values per feature, the grid has at most 132,651 combinations. Each additional feature with 51 values would multiply the full grid size by 51. I have not tested this approach on data with many adjustable features.
+- The API's times come from one caller on one day sending one request at a time. They include the network and leave out any wait behind another caller's search.
+- A suggestion's risk is promised to match `/score` exactly on the same running service only. The match held across one sleep on Render and one restart in a container on my Mac. A restart on Render and other hardware were not tested.
+- That the rate limit counts each caller alone rests on one automated run from one address, one request from a phone and Cloudflare standing in front of the service.
+- The API accepts some inputs outside the training data, including ages 18 to 20.
 
 ## Data
 

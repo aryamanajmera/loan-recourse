@@ -52,11 +52,11 @@ def why_no_suggestion(proven: bool, lowest: float, threshold: float) -> str:
         opening = ("The search found no allowed change that lowers the risk enough to meet the app's safety "
                    "margin for a suggestion.")
         reached = "The lowest risk among the combinations it tried is"
-        how_sure = (f"It tries {STEPS} values each of card utilization, debt payments and income, so it can miss "
+        how_sure = (f"It tries up to {STEPS} values each of card utilization, debt payments and income, so it can miss "
                     "a change that only works in a very narrow range.")
         no_lower = how_sure
     if lowest < threshold:
-        return (f"{opening} The app only suggests a change that brings the risk at least half a percentage "
+        return (f"{opening} The app only suggests a change that brings the risk more than half a percentage "
                 f"point below the cutoff. {reached} {lowest:.2%}. That is below the cutoff of {threshold:.2%}, so "
                 f"this applicant could still be approved, but with less room to spare than the app asks for. {no_lower}")
     held_by = "something" if proven else "most likely something"
@@ -153,7 +153,7 @@ with st.expander("How this works"):
   suggestion under it, though for most of those extra applicants even the easiest one means cutting
   debt payments by 90% or more.
 - An applicant is declined when that estimated risk is at or above the model's cutoff.
-- Suggestions come from an exhaustive search. It tries every combination of {STEPS} values for each
+- Suggestions come from an exhaustive search. It tries every combination of up to {STEPS} values for each
   of the three things a suggestion may change and keeps the smallest changes that bring the risk
   below the cutoff with half a percentage point to spare. Every suggestion was checked against the
   model exactly as it is shown.

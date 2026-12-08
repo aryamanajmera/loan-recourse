@@ -143,7 +143,7 @@ def test_under_the_rules_a_best_case_inside_the_margin_is_told_it_could_still_be
     lowest = lowest_risk(model, to_frame(ALMOST_UNDER_RULES))
     assert cutoff - SAFETY_MARGIN <= lowest < cutoff
     message = the_message(enter(page, ALMOST_UNDER_RULES, RULES_MODEL))
-    assert message.startswith(OPENING + " The app only suggests a change that brings the risk at least half a percentage point")
+    assert message.startswith(OPENING + " The app only suggests a change that brings the risk more than half a percentage point")
     assert f"the risk would be {lowest:.2%}. That is below the cutoff of {cutoff:.2%}, so {COULD_BE_APPROVED}" in message
     assert message.endswith("Under this model no other allowed change brings the risk lower than that.")
     assert "not below the cutoff" not in message and "payment history" not in message
@@ -157,7 +157,7 @@ def test_without_the_rules_the_page_says_it_searched_and_does_not_call_it_proof(
     message = the_message(start_from(page, "History of late payments"))  # plain XGBoost is the model the page opens on
     assert message.startswith(SEARCHED + " The lowest risk among the combinations it tried is")
     assert f"is {lowest:.1%}, which is not below the cutoff of {cutoff:.1%}." in message
-    assert f"It tries {STEPS} values each" in message and "most likely something a suggestion can't touch" in message
+    assert f"It tries up to {STEPS} values each" in message and "most likely something a suggestion can't touch" in message
     assert "proven" not in message and COULD_BE_APPROVED not in message
 
 
@@ -168,7 +168,7 @@ def test_without_the_rules_a_lowest_risk_inside_the_margin_is_told_it_could_stil
     message = the_message(enter(page, ALMOST_UNDER_PLAIN, "gradient_boosting"))
     assert message.startswith(SEARCHED + " The app only suggests a change")
     assert f"it tried is {lowest:.2%}. That is below the cutoff of {cutoff:.2%}, so {COULD_BE_APPROVED}" in message
-    assert f"It tries {STEPS} values each" in message
+    assert f"It tries up to {STEPS} values each" in message
     assert "proven" not in message and "not below the cutoff" not in message and "payment history" not in message
 
 
