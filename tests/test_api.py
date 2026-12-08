@@ -4,11 +4,16 @@ Most tests run the real models. The ones about a suggestion that misses the safe
 scored on its own, the last resort and server faults use stand-in models, because the real
 ones rarely or never get there."""
 import asyncio
+import json
 import logging
+import os
+import socket
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 
 import numpy as np
 import pandas as pd
@@ -20,7 +25,7 @@ from starlette.responses import PlainTextResponse
 from helpers import (ALMOST_UNDER_PLAIN, ALMOST_UNDER_RULES, NO_WAY_OUT, NOTHING_TO_CHANGE, RAISE_HURTS, RULES_MODEL,
                      ApprovesWhen, CountsRows, FixedRisk, made_up_applicants)
 from api.answers import in_caller_units
-from api.guards import RateLimit
+from api.guards import UNNAMED, RateLimit, counted_as
 from api.schemas import (EXAMPLE, INCOME_LIMIT, MODELS_EXAMPLE, RECOURSE_EXAMPLE, SCORE_EXAMPLE, MODEL_RULE, NOT_AN_OBJECT, NOT_JSON, NOT_SENT_AS_JSON, RULES,
                          SERVER_FAULT, Errors, Models, Recourse, Score, too_many)
 from api.service import Settings, create_app
@@ -670,7 +675,11 @@ def test_settings_from_the_environment():
     settings = Settings.from_env({"ALLOWED_ORIGINS": " https://a.example , https://b.example,", "RATE_LIMIT": "5",
                                   "RATE_WINDOW": "30", "SEARCH_STEPS": "26"})
     assert settings == Settings(("https://a.example", "https://b.example"), 5, 30.0, 26)
-    for bad in [{"RATE_LIMIT": "0"}, {"RATE_WINDOW": "0"}, {"SEARCH_STEPS": "1"}, {"RATE_LIMIT": "lots"}]:
+    assert settings.client_header == "" == Settings.from_env({"CLIENT_HEADER": " "}).client_header  # no header unless one is named
+    assert Settings.from_env({"CLIENT_HEADER": " CF-Connecting-IP "}) == Settings(client_header="CF-Connecting-IP")
+    for bad in [{"RATE_LIMIT": "0"}, {"RATE_WINDOW": "0"}, {"SEARCH_STEPS": "1"}, {"RATE_LIMIT": "lots"},
+                {"CLIENT_HEADER": "CF Connecting IP"}, {"CLIENT_HEADER": "CF-Connecting-IP: 198.51.100.7"},
+                {"CLIENT_HEADER": "CF-Connecting-IP,X-Real-IP"}]:
         with pytest.raises(ValueError):
             Settings.from_env(bad)
 
@@ -705,8 +714,9 @@ def test_the_rate_limit_through_the_service(models, meta):
     assert all(client.get(path).status_code == 200 for path in ["/health", "/models", "/docs"] * 3)
 
 
-def call(app, client="1.2.3.4", path="/score") -> tuple:
-    """One request straight into an ASGI app: the status, the headers and the body."""
+def call(app, client="1.2.3.4", path="/score", headers=()) -> tuple:
+    """One request straight into an ASGI app: the status, the headers and the body. `headers`
+    holds the request's own, as pairs of a name and a value."""
     sent = []
 
     async def receive():
@@ -715,7 +725,8 @@ def call(app, client="1.2.3.4", path="/score") -> tuple:
     async def send(message):
         sent.append(message)
 
-    scope = {"type": "http", "method": "POST", "path": path, "headers": [], "client": (client, 5000),
+    scope = {"type": "http", "method": "POST", "path": path, "client": (client, 5000),
+             "headers": [(name.lower().encode(), value.encode()) for name, value in headers],  # a server lowers the names
              "query_string": b"", "root_path": "", "scheme": "http", "server": ("test", 80), "http_version": "1.1"}
     asyncio.run(app(scope, receive, send))
     return sent[0]["status"], dict(sent[0]["headers"]), b"".join(m.get("body", b"") for m in sent[1:])
@@ -749,6 +760,150 @@ def test_quiet_clients_are_forgotten():
     now[0] = 61
     call(limited, client="10.9.9.9")
     assert list(limited.recent) == ["10.9.9.9"]
+
+
+# ---------------------------------------------------------------------------
+# The rate limit behind a proxy
+# ---------------------------------------------------------------------------
+
+ONE, OTHER = "198.51.100.7", "203.0.113.9"  # two callers, from the ranges set aside for examples
+PROXIES = ("10.0.0.1", "10.0.0.2", "10.0.0.3")
+HEADER = "CF-Connecting-IP"
+
+
+def behind_a_proxy(limit: int, client_header: str = HEADER, app=PlainTextResponse("ok")):
+    """A rate limit told which header the proxy writes the caller's address into, with a way to
+    send it a request: through which proxy and with which values of that header."""
+    limited = RateLimit(app, limit=limit, window=60, paths={"/score"}, clock=lambda: 0.0, client_header=client_header)
+
+    def status(proxy: str, *callers, **more) -> int:
+        return call(limited, client=proxy, headers=[*((HEADER, caller) for caller in callers), *more.items()])[0]
+    return limited, status
+
+
+@pytest.mark.parametrize("named", [HEADER, HEADER.lower(), "Cf-Connecting-Ip"])
+def test_behind_a_proxy_callers_are_told_apart_by_the_header_it_sets(named):
+    limited, status = behind_a_proxy(limit=2, client_header=named)
+    # one caller is one client through whichever proxy the requests arrive
+    assert [status(proxy, ONE) for proxy in PROXIES] == [200, 200, 429]
+    # and two callers behind the same proxy are two clients
+    assert [status(PROXIES[0], OTHER), status(PROXIES[0], OTHER), status(PROXIES[0], OTHER)] == [200, 200, 429]
+    assert list(limited.recent) == [ONE, OTHER]
+
+
+def test_no_other_header_is_read():
+    limited, status = behind_a_proxy(limit=1)
+    assert status(PROXIES[0], ONE, **{"X-Forwarded-For": OTHER, "X-Real-IP": OTHER}) == 200
+    assert status(PROXIES[0], ONE, **{"X-Forwarded-For": "192.0.2.1", "Forwarded": "for=192.0.2.2"}) == 429
+    assert list(limited.recent) == [ONE]
+
+
+def test_without_the_setting_no_header_is_read():
+    """A service that is not behind a proxy cannot believe a header, because the caller writes it."""
+    limited, status = behind_a_proxy(limit=1, client_header="")
+    assert [status("192.0.2.1", ONE), status("192.0.2.1", OTHER), status("192.0.2.1")] == [200, 429, 429]
+    assert list(limited.recent) == ["192.0.2.1"]
+    assert RateLimit(PlainTextResponse("ok"), limit=1, window=60, paths={"/score"}).header == b""  # and that is the default
+
+
+@pytest.mark.parametrize("callers", [(), (ONE, OTHER), (ONE, ONE), ("",), ("unknown",), (f"{ONE}, {OTHER}",), (f"{ONE}:5000",)],
+                         ids=["missing", "twice", "the same twice", "empty", "a word", "a list", "with a port"])
+def test_requests_without_exactly_one_address_in_the_header_share_one_count(callers):
+    """Whichever proxy they arrive through. Counting them by their connection would give them
+    one count for each address the proxy connects from."""
+    limited, status = behind_a_proxy(limit=2)
+    assert [status(proxy, *callers) for proxy in PROXIES] == [200, 200, 429]
+    assert list(limited.recent) == [UNNAMED]
+    assert status(PROXIES[0], ONE) == 200  # which takes no room from a caller the proxy did name
+
+
+def test_every_request_the_proxy_did_not_name_is_in_the_same_count():
+    limited, status = behind_a_proxy(limit=3)
+    assert [status(PROXIES[0]), status(PROXIES[1], ONE, OTHER), status(PROXIES[2], "unknown"), status(PROXIES[0], "")] == [200, 200, 200, 429]
+    assert [status(PROXIES[0], ONE), status(PROXIES[0], OTHER)] == [200, 200] and list(limited.recent) == [UNNAMED, ONE, OTHER]
+    assert counted_as(UNNAMED) is None  # no address a proxy can name is counted under that
+    assert limited.client({"headers": [], "client": None}) == UNNAMED  # even a request with no connection address
+
+
+def test_what_an_address_is_counted_under():
+    assert counted_as(ONE) == ONE == counted_as(f" {ONE} ")
+    assert counted_as("::ffff:198.51.100.7") == ONE  # the same IPv4 address in its IPv6 form
+    # an IPv6 address is counted with the rest of its /64. The next /64 is someone else
+    assert counted_as("2001:db8:1:2:3:4:5:6") == "2001:db8:1:2::/64" == counted_as("2001:DB8:1:2::9")
+    assert counted_as("2001:db8:1:3:3:4:5:6") == "2001:db8:1:3::/64"
+    for text in ("", "unknown", f"{ONE}, {OTHER}", f"{ONE}:5000", "[2001:db8::1]", "198.51.100", "198.51.100.7.1"):
+        assert counted_as(text) is None
+
+
+def test_ipv6_callers_are_counted_by_their_64():
+    limited, status = behind_a_proxy(limit=2)
+    assert [status(PROXIES[0], "2001:db8:1:2::1"), status(PROXIES[1], "2001:db8:1:2:aaaa:bbbb:cccc:dddd"),
+            status(PROXIES[2], "2001:db8:1:2::3")] == [200, 200, 429]
+    assert status(PROXIES[0], "2001:db8:1:3::1") == 200
+    assert list(limited.recent) == ["2001:db8:1:2::/64", "2001:db8:1:3::/64"]
+
+
+def test_the_request_is_passed_on_as_it_came():
+    """Only the rate limit reads the header. What the service and the server's access log are
+    given still says the connection came from the proxy."""
+    passed_on = []
+
+    async def service(scope, receive, send):
+        passed_on.append((scope["client"], scope["headers"]))
+        await PlainTextResponse("ok")(scope, receive, send)
+    limited, status = behind_a_proxy(limit=5, app=service)
+    assert status(PROXIES[0], ONE) == 200
+    assert passed_on == [((PROXIES[0], 5000), [(b"cf-connecting-ip", ONE.encode())])]
+
+
+def test_the_rate_limit_behind_a_proxy_through_the_service(models, meta, caplog):
+    def statuses(client, *callers) -> list:
+        return [client.post("/score", json=EXAMPLE, headers={HEADER: caller} if caller else {}).status_code for caller in callers]
+    client = TestClient(create_app(Settings(rate_limit=2, client_header=HEADER), models=models, meta=meta))
+    with caplog.at_level(logging.DEBUG):
+        assert statuses(client, ONE, ONE, ONE, OTHER, ONE, None) == [200, 200, 429, 200, 429, 200]
+        assert statuses(client, None, None, "unknown", OTHER) == [200, 429, 429, 200]  # without an address: one count for all
+    assert ONE not in caplog.text and OTHER not in caplog.text  # nothing the service logs names a caller
+    plain = TestClient(create_app(Settings(rate_limit=2), models=models, meta=meta))  # as the service is set up by default
+    assert statuses(plain, ONE, OTHER, ONE, OTHER, None) == [200, 200, 429, 429, 429]
+
+
+def test_a_callers_address_never_reaches_the_log(tmp_path):
+    """The real server with the header named. Its access log shows where each connection came
+    from, which behind a proxy is the proxy. The address in the header is in no line of it."""
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # never through a proxy this machine may have
+
+    def status(path: str, caller: str | None = None) -> int:
+        asked = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(EXAMPLE).encode() if caller else None,
+                                       headers={"Content-Type": "application/json", HEADER: caller} if caller else {})
+        try:
+            with direct.open(asked, timeout=60) as answer:
+                return answer.status
+        except urllib.error.HTTPError as refused:
+            return refused.code
+
+    def up() -> bool:
+        try:
+            return status("/health") == 200
+        except OSError:
+            time.sleep(0.05)
+            return False
+
+    with open(tmp_path / "log", "w") as log:
+        server = subprocess.Popen([sys.executable, "-m", "uvicorn", "api.main:app", "--port", str(port)], cwd=ROOT,
+                                  env={**os.environ, "CLIENT_HEADER": HEADER, "RATE_LIMIT": "1"}, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            assert any(up() for _ in range(1200)), "the server did not start"
+            assert [status("/score", "198.51.100.77"), status("/score", "198.51.100.77"), status("/score", "203.0.113.99")] == [200, 429, 200]
+        finally:
+            server.terminate()
+            server.wait(30)
+    logged = (tmp_path / "log").read_text()
+    assert logged.count('"POST /score HTTP/1.1" 200') == 2 and logged.count('"POST /score HTTP/1.1" 429') == 1
+    assert "127.0.0.1:" in logged and "198.51.100" not in logged and "203.0.113" not in logged
 
 
 # ---------------------------------------------------------------------------

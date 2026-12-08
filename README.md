@@ -268,7 +268,7 @@ If `import xgboost` fails on a Mac with a `libomp` error, run `brew install libo
 
 ## Tests
 
-791 automated checks run on every push through GitHub Actions. They need no Kaggle data, only the trained models in this repo and a few made up applicants.
+939 automated checks run on every push through GitHub Actions. They need no Kaggle data, only the trained models in this repo and a few made up applicants.
 
 They confirm that every suggestion really flips the decision, never touches a locked feature and only moves features the allowed way. They check each step of the exhaustive search against a slow, plain version of the same rule and confirm that the search and the proof never disagree for the model with rules. They confirm that the model with monotonic rules never moves risk the wrong way and that plain XGBoost does, so the check is able to fail. They rebuild the audit's tables on made up applicants where every number can be worked out by hand. They also run the app without a browser and compare what is on the page with what the search returned.
 
@@ -293,6 +293,7 @@ src/best_case.py    the best case check, which is a proof for the model with rul
 src/search_summary.py     what the exhaustive search shows each applicant
 src/search_audit.py       the first version's numbers against the exhaustive search
 src/api_benchmark.py      times the API in a container held to a tenth of a CPU and 512 MB
+src/api_live.py           times the API where it is deployed and tries its rate limit
 src/recourse.py     the first version's search: DiCE generation and refinement
 src/effort.py       effort score
 src/examples.py     made up applicants used by the app and the tests

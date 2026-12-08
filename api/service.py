@@ -4,6 +4,7 @@ create_app() builds it. api/main.py builds the one uvicorn runs, with settings r
 environment variables. The tests build their own, some with stand-in models.
 """
 import os
+import re
 import threading
 from dataclasses import dataclass
 
@@ -32,18 +33,29 @@ class Settings:
     rate_limit: int = 30         # requests to /score and /recourse per client per window
     rate_window: float = 60.0    # seconds
     steps: int = STEPS           # values the search tries per feature
+    client_header: str = ""      # the header a proxy in front of the service writes the caller's address into
 
     @classmethod
     def from_env(cls, env=os.environ) -> "Settings":
-        """ALLOWED_ORIGINS (comma separated), RATE_LIMIT, RATE_WINDOW and SEARCH_STEPS."""
+        """ALLOWED_ORIGINS (comma separated), RATE_LIMIT, RATE_WINDOW, SEARCH_STEPS and CLIENT_HEADER.
+
+        CLIENT_HEADER is for a service behind a proxy, where every connection comes from the
+        proxy. It names the header the proxy writes the caller's address into, such as
+        CF-Connecting-IP behind Cloudflare, so that the rate limit counts callers and not the
+        proxy. Requests that arrive without one address in that header then share one count. Set
+        it only where the proxy sets that header on every request. Anywhere else a caller can
+        write the header and pass as someone new each time."""
         settings = cls(
             allowed_origins=tuple(origin.strip() for origin in env.get("ALLOWED_ORIGINS", "").split(",") if origin.strip()),
             rate_limit=int(env.get("RATE_LIMIT", cls.rate_limit)),
             rate_window=float(env.get("RATE_WINDOW", cls.rate_window)),
             steps=int(env.get("SEARCH_STEPS", cls.steps)),
+            client_header=env.get("CLIENT_HEADER", "").strip(),
         )
         if settings.rate_limit < 1 or not settings.rate_window > 0 or settings.steps < 2:
             raise ValueError("RATE_LIMIT must be at least 1, RATE_WINDOW above 0 and SEARCH_STEPS at least 2")
+        if settings.client_header and not re.fullmatch(r"[A-Za-z0-9-]+", settings.client_header):
+            raise ValueError("CLIENT_HEADER must be the name of one header, such as CF-Connecting-IP")
         return settings
 
 
@@ -145,7 +157,8 @@ def create_app(settings: Settings = Settings(), models: dict | None = None, meta
     app = FastAPI(title="Loan recourse API", version="1.0.0", description=ABOUT.format(steps=settings.steps),
                   redoc_url=None)
     # The last one added runs first: CORS headers go on every answer, faults included
-    app.add_middleware(RateLimit, limit=settings.rate_limit, window=settings.rate_window, paths=LIMITED)
+    app.add_middleware(RateLimit, limit=settings.rate_limit, window=settings.rate_window, paths=LIMITED,
+                       client_header=settings.client_header)
     app.add_middleware(CatchFaults)
     app.add_middleware(CORSMiddleware, allow_origins=list(settings.allowed_origins), allow_methods=["GET", "POST"],
                        allow_headers=["Content-Type"], expose_headers=["Retry-After"])

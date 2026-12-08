@@ -110,28 +110,31 @@ def kind_of(answer: dict) -> str:
     return SUGGESTIONS if answer["suggestions"] else NONE
 
 
-def first_requests(base: str, people: list) -> dict:
+def first_requests(base: str, people: list, send=None) -> dict:
     """The first /score and the first /recourse after a start, timed, for the first applicant
     under the app's default model. Then one of each under the other models, so that no model
-    is asked for the first time inside the timed requests."""
+    is asked for the first time inside the timed requests. `send` sends one request in place
+    of answered(), here and below, for a caller that has to keep under a rate limit."""
+    send = send or answered
     first = {}
     for name in [FIRST, *(name for name in MODEL_NAMES if name != FIRST)]:
         for path in ("/score", "/recourse"):
-            _, seconds = answered(base, path, dict(model=name, **people[0]))
+            _, seconds = send(base, path, dict(model=name, **people[0]))
             first.setdefault(path, seconds)
     return first
 
 
-def send_all(base: str, people: list, run: str) -> pd.DataFrame:
+def send_all(base: str, people: list, run: str, send=None) -> pd.DataFrame:
     """/score and /recourse for every applicant under every model, one request at a time.
     One row per request: what was asked, the seconds it took and the answer as it arrived."""
+    send = send or answered
     rows = []
     for i, values in enumerate(people):
         for name in MODEL_NAMES:
             body = dict(model=name, **values)
-            raw, seconds = answered(base, "/score", body)
+            raw, seconds = send(base, "/score", body)
             rows.append(dict(run=run, path="/score", model=name, applicant=i, kind="", seconds=seconds, raw=raw))
-            raw, seconds = answered(base, "/recourse", body)
+            raw, seconds = send(base, "/recourse", body)
             rows.append(dict(run=run, path="/recourse", model=name, applicant=i, kind=kind_of(json.loads(raw)),
                              seconds=seconds, raw=raw))
         if (i + 1) % 4 == 0 or i + 1 == len(people):
@@ -139,15 +142,16 @@ def send_all(base: str, people: list, run: str) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def check_suggestions(base: str, people: list, requests: pd.DataFrame) -> pd.DataFrame:
+def check_suggestions(base: str, people: list, requests: pd.DataFrame, send=None) -> pd.DataFrame:
     """Send every suggestion in these /recourse answers to /score with its changes made, the
     way a caller would check it. One row per suggestion: the risk the suggestion showed and
     the risk /score gives now."""
+    send = send or answered
     rows = []
     for _, row in requests[requests["path"] == "/recourse"].iterrows():
         for suggestion in json.loads(row["raw"])["suggestions"]:
             changed = {field: change["to"] for field, change in suggestion["changes"].items()}
-            raw, _ = answered(base, "/score", {"model": row["model"], **people[row["applicant"]], **changed})
+            raw, _ = send(base, "/score", {"model": row["model"], **people[row["applicant"]], **changed})
             rows.append(dict(model=row["model"], shown=suggestion["estimated_default_risk_after"],
                              scored=json.loads(raw)["estimated_default_risk"]))
     return pd.DataFrame(rows, columns=["model", "shown", "scored"])
@@ -370,29 +374,31 @@ def start_table(starts: dict, firsts: dict) -> pd.DataFrame:
                          for label, took in rows])
 
 
-def restart_table(compared: pd.DataFrame, checked_before: pd.DataFrame, checked_after: pd.DataFrame) -> pd.DataFrame:
+def restart_table(compared: pd.DataFrame, checked_before: pd.DataFrame, checked_after: pd.DataFrame,
+                  event: str = "the restart") -> pd.DataFrame:
     """Per model: how many answers were the same after the restart and how many suggestions
-    got from /score exactly the risk they showed, before the restart and after it."""
+    got from /score exactly the risk they showed, before the restart and after it. `event` is
+    what came between the two runs, here and in what_differed()."""
     def matched(checked: pd.DataFrame, name: str) -> int:
         mine = checked[checked["model"] == name]
         return int((mine["shown"] == mine["scored"]).sum())
     rows = []
     for name, label in MODEL_NAMES.items():
         mine = compared[compared["model"] == name]
-        rows.append({"model": label, "answers compared": len(mine), "same after the restart": int((mine["gap"] == 0).sum()),
+        rows.append({"model": label, "answers compared": len(mine), f"same after {event}": int((mine["gap"] == 0).sum()),
                      "suggestions": int((checked_before["model"] == name).sum()),
-                     "same risk from /score before the restart": matched(checked_before, name),
+                     f"same risk from /score before {event}": matched(checked_before, name),
                      "same risk from /score after it": matched(checked_after, name)})
     return pd.DataFrame(rows)
 
 
-def what_differed(compared: pd.DataFrame) -> str:
+def what_differed(compared: pd.DataFrame, event: str = "the restart") -> str:
     """One sentence on the answers that changed across the restart."""
     changed = compared[compared["gap"] > 0]
     if changed.empty:
-        return "Every answer after the restart was byte for byte the answer before it."
+        return f"Every answer after {event} was byte for byte the answer before it."
     more, only_numbers = changed[np.isinf(changed["gap"])], changed[np.isfinite(changed["gap"])]
-    parts = [f"{len(changed)} of the {len(compared)} answers changed across the restart."]
+    parts = [f"{len(changed)} of the {len(compared)} answers changed across {event}."]
     if len(only_numbers):
         parts.append(f"In {len(only_numbers)} only numbers changed, by {only_numbers['gap'].max():.1e} at most.")
     if len(more):

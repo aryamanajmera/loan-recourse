@@ -207,6 +207,23 @@ def test_every_suggestion_is_sent_to_score_with_its_changes_made(service, sent, 
     assert list(off["shown"]) == list(checked["shown"]) and (off["scored"] == 0.75).all()
 
 
+def test_the_requests_can_go_through_another_sender(service, sent, monkeypatch):
+    """src/api_live.py sends the same requests through a caller that keeps under a rate limit."""
+    asked, real = [], bench.answered
+    monkeypatch.setattr(bench, "answered", refused)  # so nothing here can go the usual way
+
+    def send(base, path, body):
+        asked.append((base, path, body))
+        return real(base, path, body)
+    first = bench.first_requests(service.base, PEOPLE, send)
+    assert list(first) == ["/score", "/recourse"] and len(asked) == 8
+    rows = bench.send_all(service.base, PEOPLE, "before", send)
+    assert rows["raw"].tolist() == sent["raw"].tolist() and len(asked) == 8 + len(sent)
+    checked = bench.check_suggestions(service.base, PEOPLE, sent, send)
+    assert len(checked) > 4 and len(asked) == 8 + len(sent) + len(checked) and (checked["shown"] == checked["scored"]).all()
+    assert all(base == service.base for base, _, _ in asked)
+
+
 def test_with_no_suggestion_anywhere_nothing_is_checked(service, sent):
     none = sent[sent["kind"] != SUGGESTIONS]
     assert list(bench.check_suggestions(service.base, PEOPLE, none).columns) == ["model", "shown", "scored"]
@@ -534,6 +551,19 @@ def test_the_restart_table():
         "model": LABELS, "answers compared": [4, 3, 1, 0], "same after the restart": [3, 2, 0, 0],
         "suggestions": [2, 3, 0, 0], "same risk from /score before the restart": [2, 3, 0, 0],
         "same risk from /score after it": [1, 3, 0, 0]}
+
+
+def test_the_table_and_the_sentence_can_name_what_came_between_the_runs():
+    """src/api_live.py compares the answers before and after the service slept."""
+    table = bench.restart_table(COMPARED, CHECKED_BEFORE, CHECKED_AFTER, "the sleep")
+    assert list(table.columns) == ["model", "answers compared", "same after the sleep", "suggestions",
+                                   "same risk from /score before the sleep", "same risk from /score after it"]
+    assert table.values.tolist() == bench.restart_table(COMPARED, CHECKED_BEFORE, CHECKED_AFTER).values.tolist()
+    assert bench.what_differed(COMPARED.assign(gap=0.0), "the sleep") == (
+        "Every answer after the sleep was byte for byte the answer before it.")
+    assert bench.what_differed(COMPARED, "the sleep") == (
+        "3 of the 8 answers changed across the sleep. In 2 only numbers changed, by 3.0e-16 at most. "
+        "In 1 something other than a number changed, such as the decision or a suggestion.")
 
 
 def test_what_differed_says_how_many_answers_changed_and_how():
