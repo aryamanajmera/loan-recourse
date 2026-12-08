@@ -1,0 +1,8 @@
+# Nothing goes into the image unless it is listed here. The data folder, the reports and
+# everything else in the project stay out.
+*
+!requirements-api.txt
+!api/
+!src/
+!models/
+**/__pycache__/

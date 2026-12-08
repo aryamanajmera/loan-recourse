@@ -16,3 +16,16 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt -r requirements-api.txt pytest httpx2
       - run: pytest -q
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: docker build -t loan-recourse-api .
+      - name: Start the container and ask it for a suggestion
+        run: |
+          docker run --detach --name api --publish 10000:10000 loan-recourse-api
+          curl --silent --fail --retry 30 --retry-delay 1 --retry-all-errors http://localhost:10000/health
+          curl --silent --show-error --fail http://localhost:10000/recourse --header "Content-Type: application/json" --data '{"model": "gradient_boosting", "revolving_utilization": 95, "monthly_income": 4200, "monthly_debt": 1900, "open_credit_lines": 4, "real_estate_loans": 0, "age": 33, "dependents": 1, "late_30_59": 2, "late_60_89": 0, "late_90": 0}' | grep --quiet '"label":"Easiest"'
+      - if: failure()
+        run: docker logs api

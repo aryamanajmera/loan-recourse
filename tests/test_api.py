@@ -373,6 +373,42 @@ def test_a_pick_that_misses_on_its_own_score_gives_way(models, meta):
     check_promises(stand_in_client(models, meta, fickle), MAXED, answer)
 
 
+def test_two_picks_that_miss_in_the_same_round_are_both_set_aside(models, meta, monkeypatch):
+    """The closest option and the third pick both miss when scored alone, so both leave the
+    running before the cards are picked again. If only the first left, the second would stay
+    among the options. It would not be picked again, because the new closest option changes
+    the same fields. It would still keep its own longer version off the list."""
+    applicant = to_frame(EXAMPLES["Maxed out cards"])
+    found = pd.concat([
+        applicant.assign(monthly_debt=0.0),                                                      # the closest
+        applicant.assign(monthly_debt=50.0, revolving_utilization=0.94),                         # the closest with an extra step
+        applicant.assign(monthly_debt=500.0, revolving_utilization=0.85),                        # the third pick
+        applicant.assign(monthly_debt=510.0, revolving_utilization=0.85, monthly_income=4300.0),  # the third with an extra step
+        applicant.assign(revolving_utilization=0.58),                                            # the easiest
+    ], ignore_index=True)
+    monkeypatch.setattr("api.answers.options", lambda *arguments: found)
+
+    def alone(X):
+        """The applicant is declined and so are the closest option and the third pick."""
+        unchanged = (X["monthly_debt"] == 1900) & (X["revolving_utilization"] == 0.95)
+        return np.where(unchanged | X["monthly_debt"].isin([0, 500]), 0.9, 0.2)
+
+    model = TwoFaced(batch=lambda X: np.full(len(X), 0.2), alone=alone)
+    pool = score(model, CUTOFF, meta, applicant.iloc[0], found)
+    change = (found[ACTIONABLE_FEATURES] - applicant.iloc[0][ACTIONABLE_FEATURES]).abs().to_numpy()
+    assert list(shortlist(change, pool["distance"].to_numpy(), pool["effort"].to_numpy(), 3)) == [0, 2, 4]  # the first picks
+
+    client = stand_in_client(models, meta, model)
+    answer = client.post("/recourse", json=MAXED).json()
+    assert [s["changes"] for s in answer["suggestions"]] == [
+        {"revolving_utilization": {"from": 95, "to": 94}, "monthly_debt": {"from": 1900, "to": 50}},
+        {"revolving_utilization": {"from": 95, "to": 85}, "monthly_debt": {"from": 1900, "to": 510},
+         "monthly_income": {"from": 4200, "to": 4300}},
+        {"revolving_utilization": {"from": 95, "to": 58}}]
+    assert [s["label"] for s in answer["suggestions"]] == ["Closest", "Another way", "Easiest"]
+    check_promises(client, MAXED, answer)
+
+
 def test_every_pick_missing_leaves_the_lowest_point(models, meta):
     """Every option misses when scored alone. The lowest point on the grid misses too, so the
     answer says so with that point's own score."""
