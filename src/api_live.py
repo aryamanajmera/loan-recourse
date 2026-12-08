@@ -19,6 +19,8 @@ a made up address into a header.
 Run from the project root with the address of the service:
   python -m src.api_live https://loan-recourse-api.onrender.com
 
+The full run took about 38 minutes on my M3 Mac, most of it waiting.
+
 With --limit-only it tries the rate limit alone and writes no report. It then keeps this
 machine at the limit for five minutes, so that a request sent from a second address meanwhile
 shows whether the limit counts each caller alone:
