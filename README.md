@@ -422,7 +422,7 @@ tests/              automated checks
 - Suggestions describe what would change **this model's** decision. They are not causal claims about what makes someone less likely to default.
 - Features are treated as independent. In real life paying down a card and lowering debt payments move together.
 - The exhaustive search is exhaustive to its grid and no further. It tries up to 51 values per feature, so an approved range narrower than one step can slip between two of them. For the models without rules its coverage is a minimum: XGBoost's count rose from 317 of 500 to 320 when the grid was made twice as fine. Only the model with rules has an exact number.
-- A suggestion has to bring the risk half a percentage point below the cutoff. An applicant who could get under the cutoff by less than that counts as having no suggestion.
+- A suggestion must bring the unrounded estimated risk more than half a percentage point below the model's approval cutoff. If the best change the search finds puts the risk below the cutoff by half a percentage point or less, the model would approve the changed inputs, but the search returns no suggestion.
 - The effort weights are my own judgment and they decide which option counts as the easiest. Other weightings were only tested on the first version's suggestions. None of them are fitted to how people actually choose between options.
 - Effort is measured against where an applicant starts, so paying off a small debt payment scores the same as paying off a large one.
 - What counts as a different option rests on a 20% rule that is a judgment call too.
