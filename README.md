@@ -244,7 +244,9 @@ Feature engineering lives inside each model pipeline. A suggestion changes raw i
 
 **Docs page:** https://loan-recourse-api.onrender.com/docs
 
-The API lets you choose one of the app's four models and see its decision for a loan applicant, its estimated risk of default and its approval cutoff. If the model declines the applicant, the API runs the same search as the app and returns up to three suggestions that would each bring the estimated risk more than half a percentage point below the cutoff. I wrote the API contract before any code to define what you can send and what each endpoint returns.
+I shipped an API that lets you choose one of the app's four models and see its decision for a loan applicant, its estimated risk of default and its approval cutoff. Before implementation, I finalized the API contract defining what you can send and what each endpoint returns.
+
+If the model declines the applicant, the API uses the app's search method to find up to three suggestions. Each suggestion can change one or more fields and the suggested changes must bring the estimated risk more than half a percentage point below the model's approval cutoff.
 
 | Endpoint | What it returns |
 |---|---|
